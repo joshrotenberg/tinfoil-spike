@@ -2,7 +2,7 @@ mod build;
 mod pack;
 
 use anyhow::Result;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use tinfoil_native::MacOsVersion;
@@ -40,6 +40,9 @@ enum Action {
     /// Pack an ERTS-inclusive release with the stock launcher.
     Pack {
         release: PathBuf,
+        /// Run the release's normal foreground boot command.
+        #[arg(long, value_enum, conflicts_with_all = ["entry", "application"])]
+        service: Option<Service>,
         #[command(flatten)]
         options: PackageOptions,
         #[arg(short, long)]
@@ -47,6 +50,12 @@ enum Action {
     },
     /// Verify the embedded digest and print metadata without running the file.
     Inspect { file: PathBuf },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Service {
+    Mix,
+    Relx,
 }
 
 #[derive(Args)]
@@ -134,10 +143,11 @@ fn main() -> Result<()> {
         }
         Action::Pack {
             release,
+            service,
             options,
             output,
         } => {
-            pack::existing(&release, &output, &options)?;
+            pack::existing(&release, &output, service, &options)?;
             println!("{}", output.display());
         }
         Action::Inspect { file } => {

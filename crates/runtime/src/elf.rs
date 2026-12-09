@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use object::{Architecture, Object, ObjectKind, ObjectSection, read::elf::ElfFile64};
 
-pub(crate) fn bundle_data(buf: &[u8]) -> Result<&[u8]> {
+fn check_launcher(buf: &[u8], reading: bool) -> Result<()> {
     let elf: ElfFile64<'_> = ElfFile64::parse(buf).context("expected an ELF64 executable")?;
     ensure!(
         elf.architecture() == Architecture::X86_64
@@ -12,18 +12,25 @@ pub(crate) fn bundle_data(buf: &[u8]) -> Result<&[u8]> {
             && elf.entry() != 0,
         "expected a Linux x86_64 executable"
     );
-    let marker = elf
-        .section_by_name(".tinfoil.v2")
-        .and_then(|section| section.data().ok());
+    let marker = |name| {
+        elf.section_by_name(name)
+            .and_then(|section| section.data().ok())
+    };
     ensure!(
-        marker == Some(&[1][..]),
+        marker(".tinfoil.v3") == Some(&[1][..])
+            || (reading && marker(".tinfoil.v2") == Some(&[1][..])),
         "expected a matching tinfoil-launcher build"
     );
+    Ok(())
+}
+
+pub(crate) fn bundle_data(buf: &[u8]) -> Result<&[u8]> {
+    check_launcher(buf, true)?;
     Ok(buf)
 }
 
 pub(crate) fn append(host: &mut Vec<u8>, payload: &[u8]) -> Result<()> {
-    bundle_data(host)?;
+    check_launcher(host, false)?;
     host.extend_from_slice(payload);
     Ok(())
 }

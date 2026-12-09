@@ -1,6 +1,6 @@
 //! Common release validation, native staging and executable publication.
 use super::{
-    PackageOptions,
+    PackageOptions, Service,
     build::{Assembly, mix},
 };
 use anyhow::{Context, Result, ensure};
@@ -16,17 +16,25 @@ enum Source {
     Existing,
 }
 
-pub(super) fn existing(root: &Path, output: &Path, options: &PackageOptions) -> Result<()> {
-    // The standalone pack command currently accepts Mix releases only.
+pub(super) fn existing(
+    root: &Path,
+    output: &Path,
+    service: Option<Service>,
+    options: &PackageOptions,
+) -> Result<()> {
     let root = root.canonicalize().context("locate release directory")?;
     let name = release_name(&root)?;
-    let entry = mix::entry_override(options.entry.as_deref(), options.application.as_deref())?
-        .unwrap_or_else(|| format!("otp:{name}"));
-    let assembly = Assembly {
-        root,
-        launch: Launch::MixEval(entry),
+    let launch = match service {
+        Some(Service::Mix) => Launch::MixStart,
+        Some(Service::Relx) => Launch::RelxForeground,
+        None => {
+            let entry =
+                mix::entry_override(options.entry.as_deref(), options.application.as_deref())?
+                    .unwrap_or_else(|| format!("otp:{name}"));
+            Launch::MixEval(entry)
+        }
     };
-    pack(assembly, output, options, Source::Existing)
+    pack(Assembly { root, launch }, output, options, Source::Existing)
 }
 
 pub(super) fn assembled(assembly: Assembly, output: &Path, options: &PackageOptions) -> Result<()> {

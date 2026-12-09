@@ -46,6 +46,22 @@ tinfoil build --allow /absolute/path/to/vendor/lib
 
 Already have an assembled release? `tinfoil pack _build/prod/rel/my_app -o dist/my_app` skips Mix entirely. It expects an existing output directory and defaults to the OTP application named after the release.
 
+## Wrap a long-running service
+
+Assemble a release with bundled ERTS, then select its foreground launcher when packing.
+
+```sh
+tinfoil pack --service mix _build/prod/rel/my_app -o dist/my_app
+tinfoil pack --service relx _build/prod/rel/my_server \
+  --allow "$(brew --prefix openssl@4)" -o dist/my_server
+```
+
+The bundle runs Mix's `start` or Relx's `foreground`. Enable `extended_start_script` in Relx and use a production release with copied files. Pass runtime settings through the environment and run the executable in the foreground under your service manager. Relx retains its node naming and distribution settings. For several instances of one bundle, point `RELX_OUT_FILE_PATH` at a separate writable directory per instance if Relx renders config templates.
+
+Run `./scripts/service.sh` with Mix, Rebar3 and OTP linked to Homebrew OpenSSL 4 to assemble and test both examples. The Erlang example serves HTTPS on loopback with a temporary test certificate. The test blocks access to Homebrew at runtime, verifies the certificate and response, and checks that the loaded OpenSSL library and legacy provider came from the bundle.
+
+For OpenSSL, native repair appends to Mix's `env.sh` or inserts exports after the root directory is set in the stock extended Relx launchers. It checks the launcher layout before editing. The `--allow` option is needed for `pack` when it copies OpenSSL from that installation.
+
 ## Try the real hexpm-mcp server
 
 Build the test server from a local clone of [hexpm-mcp](https://github.com/joshrotenberg/hexpm-mcp) with tag `v0.3.10` available. The last command below makes a live read-only request to Hex.

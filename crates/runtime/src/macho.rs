@@ -36,8 +36,10 @@ fn layout(buf: &[u8], reading: bool) -> Result<Layout> {
                 let count = word(cmd, 64)? as usize;
                 ensure!(size == 72 + 80 * count, "invalid __TEXT sections");
                 is_launcher |= cmd[72..].as_chunks::<80>().0.iter().any(|section| {
-                    section.starts_with(b"__tfhost_v2\0")
-                        || (reading && section.starts_with(b"__tfhost_v1\0"))
+                    section.starts_with(b"__tfhost_v3\0")
+                        || (reading
+                            && (section.starts_with(b"__tfhost_v2\0")
+                                || section.starts_with(b"__tfhost_v1\0")))
                 });
             }
             0x19 if cmd.get(8..19) == Some(b"__LINKEDIT\0") => {

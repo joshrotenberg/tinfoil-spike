@@ -41,11 +41,11 @@ The [Mix adapter](crates/cli/src/build/mix.rs) embeds a [Mix task](crates/cli/sr
 
 Automatic startup prefers Elixir escript configuration, then a unique OTP callback, then a unique project module exporting `main/1`. An umbrella only contributes children present in the selected release. Ambiguity requires an explicit selection. [Integration tests](scripts/build.sh) exercise these choices, runtime-only configuration, argument forwarding, custom release names and failed rebuilds.
 
-The [runtime](crates/runtime/src/lib.rs) dispatches a validated launch protocol. Today the only protocol is [`mix-eval`](crates/runtime/src/mix.rs). A future Erlang or Gleam adapter can reuse packaging when it produces a compatible ERTS release. If its startup convention differs, it must also implement and test a launch protocol. Project-supplied shell snippets and arbitrary eval expressions are outside this interface. Other BEAM languages remain untested.
+The [runtime](crates/runtime/src/lib.rs) dispatches a validated launch protocol. The [`mix-eval` protocol](crates/runtime/src/mix.rs) runs CLI entries and starts individual OTP applications. The service protocols call Mix's `start` and Relx's `foreground` directly. The launch convention belongs to the assembled release, so a project written in another BEAM language can reuse an existing protocol if it produces the same release layout. Project-supplied shell snippets and arbitrary eval expressions are outside this interface.
 
 ## Stock launcher
 
-The packer locates `tinfoil-launcher` next to itself. A versioned Mach-O or ELF section distinguishes the launcher from an unrelated program. The launcher passes through arguments and standard streams, sets `TINFOIL_BIN_PATH` to the outer executable and uses Unix `exec` for handoff. Erlang gets `+B` to disable the interactive BREAK menu.
+The packer locates `tinfoil-launcher` next to itself. A versioned Mach-O or ELF section distinguishes the launcher from an unrelated program. The launcher inherits standard streams, sets `TINFOIL_BIN_PATH` to the outer executable and uses Unix `exec` for handoff. CLI entries receive the user arguments and set `+B` to disable the interactive BREAK menu.
 
 Use `pack` when an existing build pipeline already produces a release. These commands bypass project discovery.
 
@@ -56,7 +56,7 @@ tinfoil pack _build/prod/rel/demo --entry Demo.CLI -o dist/demo
 tinfoil inspect dist/demo
 ```
 
-For `pack`, default startup uses the release name as the OTP application. `--application` overrides it. This mode starts the application and its dependencies through `Application.ensure_all_started/2` and then sleeps until the app terminates the VM. `--entry` instead invokes `main(System.argv())` on the named Elixir module and returns when the function exits. Both use `eval` so user arguments remain separate OS arguments. The tested Mix `start` script dropped trailing arguments. Applications that depend on full release boot ordering still need a separate service mode.
+For `pack`, default startup uses the release name as the OTP application. `--application` overrides it. This mode starts the application and its dependencies through `Application.ensure_all_started/2` and then sleeps until the app terminates the VM. `--entry` invokes `main(System.argv())` on the named Elixir module and returns when the function exits. Both use `eval` so user arguments remain separate OS arguments. For full release boot, `pack --service mix` and `pack --service relx` use the foreground launcher with the release's runtime configuration and VM flags. Service executables accept runtime settings through the environment. The [service test](scripts/service.sh) checks cold and warm startup, runtime configuration, PID handoff and `SIGTERM` for both toolchains.
 
 ### Packaging and execution
 
@@ -64,13 +64,14 @@ For `pack`, default startup uses the release name as the OTP application. `--app
 2. Work on a copy of the prebuilt launcher and check its format marker. On macOS, remove the old signature, attach the payload, update the Mach-O layout, apply an ad hoc signature and verify it with `codesign --verify --strict`. On Linux, append the payload directly. On both platforms, check the payload and atomically rename the finished executable into place.
 3. On a BEAM command, locate the payload in the current executable, validate lengths, digest and metadata, then look up the digest in the cache. On macOS the default root is `~/Library/Caches/tinfoil-spike`. Linux uses the XDG cache directory. Both accept `TINFOIL_CACHE_DIR`.
 4. On a miss, unpack into a private sibling directory. Reject escaping paths, check the release executable, and publish the complete directory by rename. Concurrent launches may duplicate extraction work, but they must converge on one complete tree. A warm launch reuses it. Invalid existing entries fail closed.
-5. Run the release with distribution disabled. No network fetch or external decompressor is needed at runtime.
+5. Run the release through its selected launch protocol. Mix eval disables distribution. The service protocols leave distribution to the release launcher. No network fetch or external decompressor is needed at runtime.
 
 For thin arm64 Mach-O executables, the packer grows the final `__LINKEDIT` segment. Zero padding before the body aligns the following code signature to 16 bytes. The reader uses `LC_CODE_SIGNATURE.dataoff` to find the end of the trailer.
 
 ```text
 launcher | padding | body | SHA-256(body) | u64le(body length) | TFOIL001 | signature
-body = UTF-8 release name + LF + mix-eval:entry + LF + tar.zst bytes
+body = UTF-8 release name + LF + launch + LF + tar.zst bytes
+launch = mix-eval:entry | mix-start:start | relx-foreground:foreground
 entry = Module | otp:app | escript:app:Module
 ```
 
@@ -118,7 +119,7 @@ This establishes a working local stdio server on one development Mac. A clean Ma
 1. Inspect regular files by magic and read arm64 load commands without executing input. Distinguish `LC_ID_DYLIB` from imports. Leave absolute system imports under `/usr/lib/` and `/System/Library/` alone. Follow other imports recursively, resolving absolute paths, `@loader_path` and unambiguous `@rpath` references against the importer's own run paths.
 2. Preserve the release layout. Place external libraries in `native/` by canonical basename. Reject collisions and missing libraries. Require explicit `--allow` roots except for the narrow OTP build rule below. The launcher cannot rely on extracted files for its own load-time imports.
 3. Apply edits only to a staged copy. Convert non-system imports to direct `@loader_path` references, normalize absolute IDs, remove run paths, ad hoc sign edited images and verify their signatures. Rescan the tree before publishing the repaired directory or archiving it.
-4. For the supported Homebrew layout, require a matching legacy provider beside libcrypto and a license at the installation prefix. Include a minimal default configuration. Set `OPENSSL_MODULES` and default `OPENSSL_CONF` in the staged release's `env.sh`. These variables also reach child processes. For project builds only, the OTP crypto NIF can bring in exactly the versioned library, matching provider and license from the active `/opt/homebrew/opt/openssl@N` keg. The packer verifies the canonical paths against Homebrew’s Cellar. This exception never applies to a whole directory. The recipe recognizes versioned 3 and 4 libraries. Only OpenSSL 4 was exercised.
+4. For the supported Homebrew layout, require a matching legacy provider beside libcrypto and a license at the installation prefix. Include a minimal default configuration. Set `OPENSSL_MODULES` and default `OPENSSL_CONF` in Mix's staged `env.sh` or just after the release-root assignment in the staged extended Relx launchers. Both Relx launcher names are updated when present. These variables also reach child processes. For project builds only, the OTP crypto NIF can bring in exactly the versioned library, matching provider and license from the active `/opt/homebrew/opt/openssl@N` keg. The packer verifies the canonical paths against Homebrew’s Cellar. This exception never applies to a whole directory. The recipe recognizes versioned 3 and 4 libraries. The live Mix and Relx tests used OpenSSL 4.
 
 ### Limits
 

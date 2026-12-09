@@ -24,28 +24,40 @@ pub fn valid_app(name: &str) -> bool {
 /// an executable path, shell command, or arbitrary eval expression.
 pub enum Launch {
     MixEval(String),
+    MixStart,
+    RelxForeground,
 }
 
 impl Launch {
     pub fn protocol(&self) -> &'static str {
         match self {
             Self::MixEval(_) => "mix-eval",
+            Self::MixStart => "mix-start",
+            Self::RelxForeground => "relx-foreground",
         }
     }
 
     pub fn entry(&self) -> &str {
         match self {
             Self::MixEval(entry) => entry,
+            Self::MixStart => "start",
+            Self::RelxForeground => "foreground",
         }
     }
 
     fn validate(&self) -> Result<()> {
         match self {
             Self::MixEval(entry) => mix::validate_entry(entry),
+            Self::MixStart | Self::RelxForeground => Ok(()),
         }
     }
 
     fn decode(field: &str) -> Result<Self> {
+        match field {
+            "mix-start:start" => return Ok(Self::MixStart),
+            "relx-foreground:foreground" => return Ok(Self::RelxForeground),
+            _ => {}
+        }
         // The first spike stored untagged module names and otp:APP.
         let launch = Self::MixEval(field.strip_prefix("mix-eval:").unwrap_or(field).into());
         launch.validate()?;
@@ -55,6 +67,11 @@ impl Launch {
     fn command(&self, root: &Path, name: &str) -> Result<Command> {
         match self {
             Self::MixEval(entry) => mix::command(root, name, entry),
+            Self::MixStart | Self::RelxForeground => {
+                let mut cmd = Command::new(root.join("bin").join(name));
+                cmd.arg(self.entry());
+                Ok(cmd)
+            }
         }
     }
 }
@@ -127,6 +144,10 @@ impl Bundle {
         self.launch.protocol()
     }
 
+    pub fn is_service(&self) -> bool {
+        matches!(self.launch, Launch::MixStart | Launch::RelxForeground)
+    }
+
     pub fn digest(&self) -> &[u8; 32] {
         &self.digest
     }
@@ -160,6 +181,18 @@ mod tests {
         assert!(Launch::decode("shell:rm").is_err());
         assert!(Launch::decode("Foo.bar()").is_err());
         assert!(Launch::decode("Bad\nName").is_err());
+    }
+
+    #[test]
+    fn service_protocols_select_only_the_fixed_foreground_command() -> Result<()> {
+        for (protocol, mode) in [("mix-start", "start"), ("relx-foreground", "foreground")] {
+            let launch = Launch::decode(&format!("{protocol}:{mode}"))?;
+            let command = launch.command(Path::new("/release"), "example")?;
+            assert_eq!(command.get_program(), "/release/bin/example");
+            assert_eq!(command.get_args().collect::<Vec<_>>(), [mode]);
+            assert!(Launch::decode(&format!("{protocol}:stop")).is_err());
+        }
+        Ok(())
     }
 
     #[test]
