@@ -60,6 +60,8 @@ The bundle runs Mix's `start` or Relx's `foreground`. Enable `extended_start_scr
 
 Run `./scripts/service.sh` with Mix, Rebar3 and OTP linked to Homebrew OpenSSL 4 to assemble and test both examples. The Erlang example serves HTTPS on loopback with a temporary test certificate. The test blocks access to Homebrew at runtime, verifies the certificate and response, and checks that the loaded OpenSSL library and legacy provider came from the bundle.
 
+[macOS CI](.github/workflows/macos-portability.yml) assembles the service bundles in its build job and runs the same probes from the downloaded artifacts in a fresh runtime job.
+
 For OpenSSL, native repair appends to Mix's `env.sh` or inserts exports after the root directory is set in the stock extended Relx launchers. It checks the launcher layout before editing. The `--allow` option is needed for `pack` when it copies OpenSSL from that installation.
 
 ## Try the real hexpm-mcp server

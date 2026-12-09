@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    name: Build three arm64 bundles
+    name: Build five arm64 bundles
     runs-on: macos-26
     timeout-minutes: 25
     env:
@@ -20,12 +20,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the Homebrew build of OTP and Elixir
+      - name: Install OTP, Elixir and Rebar3 from Homebrew
         run: |
           sw_vers
           test "$(uname -m)" = arm64
-          brew install elixir
+          brew install elixir rebar3
           elixir --version
+          rebar3 version
           rustc --version
           mix local.hex --force
           mix local.rebar --force
@@ -42,11 +43,15 @@ jobs:
           ./scripts/hexpm.sh "$repo"
       - name: Bundle the Exqlite and Rustler fixtures
         run: MACOSX_DEPLOYMENT_TARGET="$TINFOIL_MIN_MACOS" ./scripts/native.sh
+      - name: Bundle the Mix service and the Relx HTTPS service
+        run: ./scripts/service.sh --build-only
       - name: Archive only the executables and runtime probes
         run: |
           COPYFILE_DISABLE=1 tar -cf portability.tar \
             dist/hexpm_mcp dist/exqlite_demo dist/rustler_demo \
-            scripts/portable.sh scripts/check_hexpm.py
+            dist/mix_service dist/rebar_service \
+            scripts/portable.sh scripts/check_hexpm.py \
+            scripts/service-portable.sh scripts/check_services.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-arm64-portability
@@ -70,3 +75,5 @@ jobs:
           test "$(uname -m)" = arm64
           /usr/bin/tar -xf portability.tar
           /bin/bash scripts/portable.sh dist
+      - name: Start both services and verify Relx HTTPS with Homebrew blocked
+        run: /bin/bash scripts/service-portable.sh dist
