@@ -2,7 +2,7 @@
 
 **Product decision · 9 December 2026**
 
-Pivot Tinfoil to a Rust CLI. Keep the existing Hex package and its releases available while the new tool proves it can ship an existing user's application. The first milestone is one ordinary Mix release packaged into two independently built Rust executables. [The local spike](README.md) exercises that milestone on Apple Silicon.
+Pivot Tinfoil to a Rust CLI. Keep the existing Hex package and its releases available while the new tool proves it can ship an existing user's application. The first milestone is an ordinary Mix release packaged as one executable using the stock launcher. [The spike](README.md) exercises that path on Apple Silicon.
 
 ## What a user should be able to do
 
@@ -15,9 +15,9 @@ tinfoil build --entry MyApp.CLI -o dist/myapp
 ./dist/myapp --help
 ```
 
-Mix remains responsible for compiling Elixir, resolving the release and assembling its runtime. Tinfoil takes responsibility for turning that release into an executable, then distributing it. The stock path should require no Tinfoil dependency or Rust toolchain on the developer's machine. The CLI needs a compatible entry module. Projects that launch only through an OTP application callback may need a small adapter. A release with a single unambiguous entry can eventually take the shorter form `tinfoil build`.
+Mix remains responsible for compiling Elixir, resolving the release and assembling its runtime. Tinfoil takes responsibility for turning that release into an executable, then distributing it. The stock path should require no Tinfoil dependency or Rust toolchain on the developer's machine. Use the release name as the default OTP application, with an explicit override when needed. A CLI can supply an Elixir module that implements `main/1`.
 
-A developer who wants control of the native program owns a normal Cargo project. The developer writes `main()`, chooses dependencies, and decides whether to start the BEAM at all. A terminal frontend might print completions locally, connect to a remote service, or start an embedded one. A command that needs Elixir should use the same runtime machinery as the stock launcher.
+**Defer custom Rust launchers.** The [original experiment](https://github.com/joshrotenberg/tinfoil-spike/tree/db133f798fae40f9880cadbf5e985a822e3a84b3/examples/custom) demonstrated a native command that skipped extraction and a handoff to Elixir. Revisit this when a real application needs to run code before the BEAM starts. Until then, keep one launcher, one signing path and a private runtime interface. Elixir owns argument parsing, transport selection and installer behavior.
 
 ## Why keep Tinfoil
 
@@ -33,50 +33,20 @@ Use the standalone spike to evaluate the implementation without changing the liv
 
 **Migration gate.** Run a parallel, unpublished release of a real consumer such as `hexpm-mcp`. Compare executable behavior (especially `--transport stdio`), target names, release assets, checksums, attestations, installer behavior and upgrade paths against its current Tinfoil configuration. Exercise its existing release-please trigger and release attachment behavior. Switch defaults only after the maintainer can install, update and roll back that release. Then decide whether to freeze the Mix integration or keep it as a thin adapter. Keep the main project open through the transition.
 
-## First spike
+## Stock launcher
 
-**Question.** Given an existing release and two precompiled launchers, can the packer produce two working, independently signed executables with the same payload and no Rust rebuild? Can user code decide when to hand off to Elixir?
+The packer locates `tinfoil-launcher` next to itself. A versioned Mach-O section distinguishes the launcher from an unrelated program. The launcher passes through arguments and standard streams, sets `TINFOIL_BIN_PATH` to the outer executable and uses Unix `exec` for handoff. Erlang gets `+B` to disable the interactive BREAK menu.
 
-The earlier `repol-spike` embedded a tar file with `include_bytes!`, started a daemon and ran a Rust REPL against it. That validated a native client with a BEAM core. This experiment moves bundling after linking, removes the daemon and fixed port, and exercises a synchronous CLI. Rebuilding an app should not force a rebuild of its launcher.
-
-### Inputs and commands
-
-Use a dependency-free Mix project with bundled ERTS and an explicit Elixir `main/1` entry. Build the packer and stock launcher once, and build the custom launcher in its own Cargo workspace. [The smoke test](scripts/smoke.sh) does this, assembles the release and runs these commands with only system tools on PATH.
+The current tool consumes an existing release. The proposed `build` command will eventually orchestrate Mix and use the same packer.
 
 ```sh
-release=examples/demo/_build/prod/rel/demo
-tool=target/release/tinfoil
-"$tool" pack "$release" --entry Demo.CLI -o dist/demo
-"$tool" pack "$release" --entry Demo.CLI -o dist/custom \
-  --launcher target/release/custom-launcher
-"$tool" inspect dist/custom
+tinfoil pack _build/prod/rel/my_app -o dist/my_app
+tinfoil pack _build/prod/rel/tools --application my_app -o dist/tools
+tinfoil pack _build/prod/rel/demo --entry Demo.CLI -o dist/demo
+tinfoil inspect dist/demo
 ```
 
-`pack` expects an already assembled release. It locates the stock launcher next to the CLI unless given an explicit launcher path. `inspect` reports the release, entry module, compressed size and SHA-256 of the payload without executing the launcher. The future `build` command will orchestrate Mix and call the same packing code.
-
-### Launcher contract
-
-Both launchers call `declare_launcher!` at module scope. This emits a versioned Mach-O section so the packer can distinguish an opted-in launcher from another program that links the same library. The stock executable is the smallest example of the runtime API. A custom launcher can return before touching that API. When it needs Elixir it prepares a command, then chooses how to pass arguments, route I/O and manage the process.
-
-```rust
-use std::os::unix::process::CommandExt;
-use tinfoil_runtime::Bundle;
-
-tinfoil_runtime::declare_launcher!();
-
-fn main() -> anyhow::Result<()> {
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "native") {
-        println!("native-only");
-        return Ok(());
-    }
-    let mut command = Bundle::current()?.command()?;
-    Err(command.args(std::env::args_os().skip(1)).exec().into())
-}
-```
-
-The [custom example](examples/custom/src/main.rs) also turns `greet Ada` into the Elixir arguments `echo` and `Hello, Ada!`. Both launchers inherit standard streams and use Unix `exec` for handoff. Rust can instead retain a child handle with `spawn`. Supervision and a bidirectional client protocol need separate tests.
-
-The demo runs the release's `eval` command with a validated module name and a fixed call to `main(System.argv())`. User arguments remain separate OS arguments. The generated Mix script already inserts the argument separator. On the tested Mix version `start` dropped trailing arguments. `eval` uses a clean boot, so a CLI that needs an OTP application must explicitly start it. A later service mode should use the normal release startup path.
+Default startup uses the release name as the OTP application. `--application` overrides it. This mode starts the application and its dependencies through `Application.ensure_all_started/2` and then sleeps until the app terminates the VM. `--entry` instead invokes `main(System.argv())` on the named Elixir module and returns when the function exits. Both use `eval` so user arguments remain separate OS arguments. The tested Mix `start` script dropped trailing arguments. Applications that depend on full release boot ordering still need a separate service mode.
 
 ### Packaging and execution
 
@@ -94,39 +64,28 @@ body = UTF-8 release name + LF + UTF-8 entry + LF + tar.zst bytes
 entry = module name (main/1) or otp:application_name (foreground application)
 ```
 
-The digest covers the release and launch metadata. It excludes the native host so both launchers can reuse the same extracted tree. A checksum detects corruption. It provides no publisher identity. The spike trusts the local packager, launcher and cache owner, reads the bundle into memory, and does not rehash every extracted file on warm launch. A release may include a cookie or compiled configuration. Treat embedded files as public and supply secrets at runtime.
+The digest covers the release and launch metadata. It excludes the launcher, so a new signature can reuse the same extracted tree. A checksum detects corruption. It provides no publisher identity. The spike trusts the local packager, launcher and cache owner, reads the bundle into memory, and does not rehash every extracted file on warm launch. A release may include a cookie or compiled configuration. Treat embedded files as public and supply secrets at runtime.
 
 ### Acceptance criteria
 
-| Check | Passing result |
-| --- | --- |
-| Pack after linking | Build the custom launcher outside the packer workspace. Pack both without Cargo on PATH. Verify both signatures, then ad hoc re-sign, inspect and run a copy. |
-| Move the file | Copy only the executables to an unrelated directory with isolated HOME and system-only PATH. Both report an OTP root inside the extracted cache. |
-| Bring your own Rust | `custom native` succeeds with no cache. `custom greet Ada` prints `arg=Hello, Ada!` from the Elixir fixture. |
-| Preserve CLI behavior | Both preserve flags, whitespace, empty arguments, piped input and exit status 23. |
-| Share the payload | Both report the same digest, simultaneous cold starts succeed and a warm start reuses the same extracted executable. |
-| Fail safely | Reject the packer itself as a launcher. A corrupted body fails inspection. Unit and integration tests reject invalid lengths, unsafe metadata, links and incomplete cache entries. |
-
-**Result on Apple Silicon — proceed to a real CLI.** The two executables shared a payload digest, a native command skipped extraction, and changing release contents under the same version selected a new cache directory. A second ad hoc signature preserved the bundle. [Local measurements and reproduction steps](README.md#local-results-on-9-december-2026) cover the development host only.
-
-**Revisit the format** if Developer ID signing or notarization invalidates the payload, or production launchers need a custom linker. Keep the launch API independent of the on-disk representation so a platform can use a different container.
+[The smoke test](scripts/smoke.sh) builds the tool once and packages the release with only system tools on PATH. It verifies the signature, re-signs a copy and runs it in an unrelated directory. The test checks argument boundaries, piped input and exit status 23. Two simultaneous cold launches must converge on one cache entry. A changed payload under the same release version must select a different entry. A wrong launcher, unsafe link or corrupt payload must fail.
 
 ## hexpm-mcp results
 
-**Second spike · 9 December 2026.** The released [hexpm-mcp v0.3.10](https://github.com/joshrotenberg/hexpm-mcp/tree/v0.3.10) at `48fe80e` ran from one 11.89 MB file on Apple Silicon. The build used its existing plain Mix release with Elixir 1.20.5 and OTP 29. The Elixir sources, application configuration and lockfile stayed unchanged. The staged release required native library relocation and an environment hook. Burrito remains a dependency of this tag. Its wrapper and runtime download service were never invoked.
+**Second spike · 9 December 2026.** The released [hexpm-mcp v0.3.10](https://github.com/joshrotenberg/hexpm-mcp/tree/v0.3.10) at `48fe80e` ran from one 11.89 MB file on Apple Silicon. The build used its existing plain Mix release with Elixir 1.20.5 and OTP 29. The current test adds one Elixir module to the temporary export. It preserves the original application sources, configuration and lockfile. The staged release required native library relocation and an environment hook. Burrito remains a dependency of this tag. Its wrapper and runtime download service were never invoked.
 
 ### What broke
 
 | Observed failure | Resolution in this spike | Where it belongs |
 | --- | --- | --- |
 | The first executable failed even on `--version` with `UndefinedFunctionError` for `HexpmMcp.CLI.main/1`. | Added `pack --application hexpm_mcp`. The release runs `Application.ensure_all_started(:hexpm_mcp, :permanent)` via `eval`, then waits with `Process.sleep(:infinity)`. | Shared runtime option for applications that own VM shutdown. It starts the requested dependency tree, without promising full OTP release boot semantics. |
-| Plain Mix startup defaults to HTTP. The standalone installer could not find the outer executable. | The [Rust launcher](examples/hexpm/src/main.rs) supplies the stdio default and passes its own path to `init --binary` unless explicitly supplied. It clears inherited Burrito markers so Cheer reads `System.argv()`. | Application-specific behavior. A future upstream integration could consume a documented launcher path directly. |
-| The first Ctrl-C printed the Erlang BREAK menu to stdout and waited for another interrupt. | The launcher supplies `+B` so one SIGINT terminates the process by signal without corrupting stdout. SIGTERM and stdin EOF exit 0. | A choice for this protocol frontend. Leave other hosts free to choose their signal behavior. |
+| Plain Mix startup defaults to HTTP. The standalone installer could not find the outer executable. | The [Elixir entry module](examples/hexpm/entry.ex) supplies stdio and uses `TINFOIL_BIN_PATH` for `init --binary` unless explicitly supplied. It clears inherited Burrito markers so Cheer reads `System.argv()`. | Application-specific behavior. A future upstream integration could consume a documented launcher path directly. |
+| The first Ctrl-C printed the Erlang BREAK menu to stdout and waited for another interrupt. | The launcher supplies `+B` so one SIGINT terminates the process by signal without corrupting stdout. SIGTERM and stdin EOF exit 0. | The stock launcher uses this behavior for all bundled CLIs. |
 | `crypto.so` referenced Homebrew OpenSSL. After relocating libcrypto alone, a live request still loaded a Homebrew provider and another copy of libcrypto. | [The OpenSSL recipe](crates/native/src/openssl.rs) adds the legacy provider, license and config to the Rust packer's dependency plan and sets the release environment. The shared repair code relocates both binaries. | Target-specific packaging. Checking link metadata alone misses runtime-loaded plugins. |
 
 ### Evidence and remaining risks
 
-[The integration test](scripts/hexpm.sh) built stock and custom executables with identical payload digests. It tested the stock path with explicit stdio and the custom path with no arguments, explicit stdio and short flags. With isolated HOME and system-only PATH, [the client probe](scripts/check_hexpm.py) negotiated MCP 2025-11-25, checked all 24 tool names, exercised a tool validation error and a successful prompt, and verified stream cleanliness through shutdown. A SIGTERM notice stayed on stderr. CLI checks covered help, version, exit 2 on invalid transport and the outer executable path in an installation dry run.
+[The integration test](scripts/hexpm.sh) checks that standalone repair and automatic staging give the same payload digest for the Elixir entry. It tests default OTP startup with explicit stdio and the Elixir entry with no arguments, explicit stdio and short flags. With isolated HOME and system-only PATH, [the client probe](scripts/check_hexpm.py) negotiated MCP 2025-11-25, checked all 24 tool names, exercised a tool validation error and a successful prompt, and verified stream cleanliness through shutdown. A SIGTERM notice stayed on stderr. CLI checks covered help, version, exit 2 on invalid transport and the outer executable path in an installation dry run.
 
 With `HEXPM_LIVE=1`, a successful `info` lookup for Tinfoil triggered TLS. The running process mapped `beam.smp`, `crypto.so`, `libcrypto.4.dylib` and `legacy.dylib` from the extraction cache. The test checks for duplicate copies and Homebrew-loaded shared libraries. A separate `mcp-repl` session repeated the lookup after moving and renaming the executable into a path with spaces.
 
@@ -138,7 +97,7 @@ This establishes a working local stdio server on one development Mac. A clean Ma
 
 | Release | Inspection on macOS arm64 | Runtime evidence |
 | --- | --- | --- |
-| [hexpm-mcp 0.3.10](scripts/hexpm.sh) | 24 Mach-O images including two external binaries. Four edits covered `crypto.so`, `otp_test_engine.so`, `libcrypto.4.dylib` and `legacy.dylib`. | Stock and custom packaging produced identical payloads. A live Hex request loaded one copy of each OpenSSL binary from the cache. Removing the provider failed verification. |
+| [hexpm-mcp 0.3.10](scripts/hexpm.sh) | 24 Mach-O images including two external binaries. Four edits covered `crypto.so`, `otp_test_engine.so`, `libcrypto.4.dylib` and `legacy.dylib`. | Direct packaging and packaging a repaired tree produced identical payloads. A live Hex request loaded one copy of each OpenSSL binary from the cache. Removing the provider failed verification. |
 | [Exqlite 0.43.0](examples/exqlite) | The C NIF compiled with bundled SQLite. Its only import was `libSystem`. Its absolute install name was its own ID, so the plan normalized one ID and copied zero libraries. | An in-memory database returned two rows totaling 42. |
 | [Rustler 0.38.0](examples/rustler) | The NIF imported a bridge by absolute path. The bridge used `@rpath` to import a second test library. The packer copied two libraries, edited all three images and removed the bridge's build-time search path. | Removing the leaf made source inspection fail. The packaged NIF returned 42 with both originals hidden. The test restored them afterward. |
 
@@ -147,8 +106,8 @@ This establishes a working local stdio server on one development Mac. A clean Ma
 ### Packaging rules
 
 1. Inspect regular files by magic and read arm64 load commands without executing input. Distinguish `LC_ID_DYLIB` from imports. Leave absolute system imports under `/usr/lib/` and `/System/Library/` alone. Follow other imports recursively, resolving absolute paths, `@loader_path` and unambiguous `@rpath` references against the importer's own run paths.
-2. Preserve the release layout. Place external libraries in `native/` by canonical basename. Reject collisions, missing libraries, and sources outside explicit `--allow` roots before copying. A custom launcher cannot rely on extracted files for its own load-time imports.
-3. Apply edits only to a staged copy. Convert non-system imports to direct `@loader_path` references, normalize absolute IDs, remove run paths, ad hoc sign edited images and verify their signatures. Rescan the tree before publishing the repaired directory or archiving it. The stock and custom builds can consume the same repaired tree.
+2. Preserve the release layout. Place external libraries in `native/` by canonical basename. Reject collisions, missing libraries, and sources outside explicit `--allow` roots before copying. The launcher cannot rely on extracted files for its own load-time imports.
+3. Apply edits only to a staged copy. Convert non-system imports to direct `@loader_path` references, normalize absolute IDs, remove run paths, ad hoc sign edited images and verify their signatures. Rescan the tree before publishing the repaired directory or archiving it.
 4. For the supported Homebrew layout, require a matching legacy provider beside libcrypto and a license at the installation prefix. Include a minimal default configuration. Set `OPENSSL_MODULES` and default `OPENSSL_CONF` in the staged release's `env.sh`. These variables also reach child processes. The recipe recognizes versioned 3 and 4 libraries. Only OpenSSL 4 was exercised.
 
 ### Limits

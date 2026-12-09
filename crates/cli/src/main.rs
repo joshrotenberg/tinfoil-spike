@@ -21,25 +21,18 @@ enum Action {
         #[command(subcommand)]
         action: Native,
     },
-    /// Combine an ERTS-inclusive release with a prebuilt launcher.
+    /// Pack an ERTS-inclusive release with the stock launcher.
     Pack {
         release: PathBuf,
         /// Elixir module implementing main/1.
-        #[arg(
-            long,
-            required_unless_present = "application",
-            conflicts_with = "application"
-        )]
+        #[arg(long, conflicts_with = "application")]
         entry: Option<String>,
-        /// Start this OTP application with its dependencies and wait for it to exit the VM.
-        #[arg(long, required_unless_present = "entry")]
+        /// OTP application to start. Defaults to the release name when --entry is absent.
+        #[arg(long)]
         application: Option<String>,
         /// Permit bundling libraries and recipe files under this directory. Repeatable.
         #[arg(long)]
         allow: Vec<PathBuf>,
-        /// A native executable using tinfoil-runtime. Defaults to the sibling tinfoil-launcher.
-        #[arg(long)]
-        launcher: Option<PathBuf>,
         /// Reject a launcher or payload that cannot declare support for this macOS version.
         #[arg(long, value_name = "VERSION")]
         min_macos: Option<MacOsVersion>,
@@ -100,26 +93,17 @@ fn main() -> Result<()> {
             release,
             entry,
             application,
-            launcher,
             min_macos,
             output,
         } => {
-            let host = match launcher {
-                Some(path) => path,
-                None => std::env::current_exe()?.with_file_name("tinfoil-launcher"),
-            };
-            let entry = match application {
-                Some(app) => format!("otp:{app}"),
-                None => {
-                    let module = entry.context("missing entry module")?;
-                    ensure!(
-                        !module.starts_with("otp:"),
-                        "use --application for OTP apps"
-                    );
-                    module
-                }
-            };
-            pack(&release, &entry, &host, &output, &allow, min_macos)?;
+            if let Some(module) = &entry {
+                ensure!(
+                    !module.starts_with("otp:"),
+                    "use --application for OTP apps"
+                );
+            }
+            let entry = entry.or_else(|| application.map(|app| format!("otp:{app}")));
+            pack(&release, entry, &output, &allow, min_macos)?;
             println!("{}", output.display());
         }
         Action::Inspect { file } => {
@@ -172,8 +156,7 @@ fn codesign(path: &Path, args: &[&str]) -> Result<()> {
 
 fn pack(
     root: &Path,
-    entry: &str,
-    host: &Path,
+    entry: Option<String>,
     output: &Path,
     allow: &[PathBuf],
     min_macos: Option<MacOsVersion>,
@@ -183,6 +166,8 @@ fn pack(
         .file_name()
         .and_then(|n| n.to_str())
         .context("expected release directory")?;
+    let entry = entry.unwrap_or_else(|| format!("otp:{name}"));
+    let host = std::env::current_exe()?.with_file_name("tinfoil-launcher");
     let script = root.join("bin").join(name);
     ensure!(
         script.is_file() && script.metadata()?.permissions().mode() & 0o100 != 0,
@@ -214,11 +199,11 @@ fn pack(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => return Err(err.into()),
     }
-    let launcher_minimum = tinfoil_native::check_launcher(host)?;
+    let launcher_minimum = tinfoil_native::check_launcher(&host)?;
     let plan = Plan::inspect(&root)?;
     let target = plan
         .deployment_target()
-        .with_launcher(host, launcher_minimum);
+        .with_launcher(&host, launcher_minimum);
     if let Some(requested) = min_macos {
         target.require_compatible(requested)?;
     }
@@ -239,11 +224,11 @@ fn pack(
 
     // Only mutate the staged copy. Check both the signature and payload before publishing.
     let path = stage.path().join("launcher");
-    fs::copy(host, &path).with_context(|| format!("copy launcher {}", host.display()))?;
+    fs::copy(&host, &path).with_context(|| format!("copy launcher {}", host.display()))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
     codesign(&path, &["--remove-signature"])?;
     let mut bytes = fs::read(&path)?;
-    tinfoil_runtime::attach(&mut bytes, name, entry, &archive)?;
+    tinfoil_runtime::attach(&mut bytes, name, &entry, &archive)?;
     fs::write(&path, bytes)?;
     codesign(&path, &["-s", "-", "-i", name])?;
     codesign(&path, &["--verify", "--strict"])?;

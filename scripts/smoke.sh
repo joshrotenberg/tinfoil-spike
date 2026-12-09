@@ -7,21 +7,32 @@ trap 'rm -r "$work"' EXIT
 cargo test --workspace --locked
 cargo build --release --workspace --locked
 
-# Build an independent Cargo project outside the packer's workspace.
-mkdir -p "$work/examples/custom"
-cp -R examples/custom/{Cargo.toml,Cargo.lock,src} "$work/examples/custom/"
-ln -s "$PWD/crates" "$work/crates"
-cargo build --release --locked --manifest-path "$work/examples/custom/Cargo.toml" --target-dir "$PWD/target"
 (cd examples/demo && MIX_ENV=prod mix release --overwrite)
 mkdir -p dist
 tool="$PWD/target/release/tinfoil"
 release=examples/demo/_build/prod/rel/demo
-# The packer and both launchers are already built. Cargo and Mix can leave PATH.
+# Packaging and running the release must work without Cargo or Mix on PATH.
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 "$tool" pack "$release" --entry Demo.CLI -o dist/demo
-"$tool" pack "$release" --entry Demo.CLI -o dist/custom --launcher target/release/custom-launcher
 
-if "$tool" pack "$release" --entry Demo.CLI --launcher "$tool" -o "$work/bad" 2>"$work/error"; then
+# The OTP default must encode the same entry as an explicit application.
+# Only the CLI entry runs here, since demo has no OTP callback to shut down the VM.
+"$tool" pack "$release" -o "$work/implicit"
+"$tool" pack "$release" --application demo -o "$work/explicit"
+"$tool" inspect "$work/implicit" > "$work/implicit.info"
+grep -Fxq 'entry=otp:demo' "$work/implicit.info"
+"$tool" inspect "$work/explicit" | cmp - "$work/implicit.info"
+if "$tool" pack "$release" --application demo --entry Demo.CLI -o "$work/conflict" 2>"$work/error"; then
+  echo 'packer accepted conflicting entry options' >&2
+  exit 1
+fi
+grep -q 'cannot be used with' "$work/error"
+[[ ! -e "$work/conflict" ]]
+
+# A damaged installation must fail before publishing a bundle.
+cp "$tool" "$work/tinfoil"
+cp "$tool" "$work/tinfoil-launcher"
+if "$work/tinfoil" pack "$release" --entry Demo.CLI -o "$work/bad" 2>"$work/error"; then
   echo 'packer accepted itself as a launcher' >&2
   exit 1
 fi
@@ -39,7 +50,7 @@ unlink "$work/demo/link"
 echo "same version, changed content" > "$work/demo/probe"
 "$tool" pack "$work/demo" --entry Demo.CLI -o "$work/updated"
 mv "$work/demo" "$work/release-input"
-cp dist/demo dist/custom "$work"
+cp dist/demo "$work"
 cd "$work"
 mkdir home
 cache="$(pwd -P)/cache"
@@ -47,7 +58,7 @@ run() {
   env -i HOME="$PWD/home" TINFOIL_CACHE_DIR="$cache" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@"
 }
 
-for file in demo custom; do
+for file in demo updated; do
   codesign --verify --strict "$file"
   "$tool" inspect "$file" > "$file.info"
   grep -qx 'release=demo' "$file.info"
@@ -56,9 +67,7 @@ for file in demo custom; do
   grep -Eq '^sha256=[0-9a-f]{64}$' "$file.info"
 done
 digest=$(sed -n 's/^sha256=//p' demo.info)
-grep -qx "sha256=$digest" custom.info
 root="$cache/$digest"
-"$tool" inspect updated > updated.info
 updated=$(sed -n 's/^sha256=//p' updated.info)
 [[ -n "$updated" && "$updated" != "$digest" ]]
 cp demo resigned
@@ -68,26 +77,23 @@ codesign --verify --strict resigned
 env -i HOME="$(pwd -P)/home" PATH="$PATH" ./resigned info > default.out
 grep -Fxq "root=$(pwd -P)/home/Library/Caches/tinfoil-spike/$digest" default.out
 
-# Neither an extracted release nor a BEAM process is needed for this command.
-[[ $(run ./custom native) == native-only && ! -e "$cache" ]]
-run ./demo info > stock.out & stock=$!
-run ./custom info > custom.out & custom=$!
-wait "$stock"
-wait "$custom"
-cmp stock.out custom.out
-grep -Fxq "root=$root" stock.out
-grep -Eq '^otp=[0-9]+$' stock.out
+# Concurrent cold launches must converge on a single complete extraction.
+[[ ! -e "$cache" ]]
+run ./demo info > first.out & first=$!
+run ./demo info > second.out & second=$!
+wait "$first"
+wait "$second"
+cmp first.out second.out
+grep -Fxq "root=$root" first.out
+grep -Eq '^otp=[0-9]+$' first.out
 inode=$(stat -f %i "$root/bin/demo")
 
-for file in ./demo ./custom; do
-  run "$file" echo --transport stdio 'two words' '' --flag > argv.out
-  printf 'arg=%s\n' --transport stdio 'two words' '' --flag | cmp - argv.out
-  [[ $(printf 'from pipe\n' | run "$file" stdin) == 'from pipe' ]]
-  status=0
-  run "$file" exit 23 || status=$?
-  [[ $status == 23 ]]
-done
-[[ $(run ./custom greet Ada) == 'arg=Hello, Ada!' ]]
+run ./demo echo --transport stdio 'two words' '' --flag > argv.out
+printf 'arg=%s\n' --transport stdio 'two words' '' --flag | cmp - argv.out
+[[ $(printf 'from pipe\n' | run ./demo stdin) == 'from pipe' ]]
+status=0
+run ./demo exit 23 || status=$?
+[[ $status == 23 ]]
 [[ $(stat -f %i "$root/bin/demo") == "$inode" ]]
 run ./updated info > updated.out
 grep -Fxq "root=$cache/$updated" updated.out
@@ -100,4 +106,4 @@ if "$tool" inspect damaged >/dev/null 2>&1; then
   echo 'inspect accepted corrupted payload' >&2
   exit 1
 fi
-echo "PASS: stock and custom launchers share $digest"
+echo "PASS: stock launcher, CLI behavior and cache reuse for $digest"

@@ -1,24 +1,13 @@
-//! Shared by the stock launcher and arbitrary user-owned Rust binaries.
+//! Internal bundle format and extraction shared by the packer and its launcher.
 mod cache;
 mod macho;
 
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
-use std::{env, fs, path::Path, process::Command};
+use std::{fs, path::Path, process::Command};
 
 const MAGIC: &[u8; 8] = b"TFOIL001";
 const TRAILER: usize = 32 + 8 + MAGIC.len();
-
-/// Opt a native binary into the v1 launcher protocol.
-/// Only the application that owns main() should declare this marker.
-#[macro_export]
-macro_rules! declare_launcher {
-    () => {
-        #[used]
-        #[unsafe(link_section = "__TEXT,__tfhost_v1")]
-        static TINFOIL_LAUNCHER: u8 = 1;
-    };
-}
 
 fn valid_app(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_lowercase())
@@ -62,10 +51,6 @@ pub struct Bundle {
 }
 
 impl Bundle {
-    pub fn current() -> Result<Self> {
-        Self::open(&env::current_exe()?)
-    }
-
     pub fn open(path: &Path) -> Result<Self> {
         let file = fs::read(path).with_context(|| format!("read {}", path.display()))?;
         Self::parse(macho::before_signature(&file)?)

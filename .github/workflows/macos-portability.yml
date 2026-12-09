@@ -31,8 +31,8 @@ jobs:
           mix local.rebar --force
           otool -L "$(brew --prefix erlang)"/lib/erlang/lib/crypto-*/priv/lib/crypto.so | tee "$RUNNER_TEMP/crypto.txt"
           grep -F '/lib/libcrypto.4.dylib ' "$RUNNER_TEMP/crypto.txt"
-      - name: Test the packer and native inspector
-        run: cargo test --workspace --locked
+      - name: Test the packer, stock launcher and native inspector
+        run: ./scripts/smoke.sh
       - name: Bundle hexpm-mcp with Homebrew OpenSSL
         run: |
           repo="$RUNNER_TEMP/hexpm-mcp"

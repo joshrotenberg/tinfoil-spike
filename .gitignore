@@ -3,6 +3,5 @@
 /examples/demo/_build/
 /examples/demo/erl_crash.dump
 .DS_Store
-/examples/custom/target/
 
 /.claude/

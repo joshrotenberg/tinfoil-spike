@@ -60,7 +60,7 @@ fn layout(buf: &[u8]) -> Result<Layout> {
     ensure!(pos == commands_end, "inconsistent load command table");
     ensure!(
         is_launcher,
-        "expected a v1 host built with tinfoil_runtime::declare_launcher!()"
+        "expected a v1 host from the matching tinfoil-launcher build"
     );
     let linkedit = linkedit.context("missing __LINKEDIT")?;
     let read64 = |i| u64::from_le_bytes(buf[linkedit + i..linkedit + i + 8].try_into().unwrap());

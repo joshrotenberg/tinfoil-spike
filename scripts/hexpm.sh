@@ -1,5 +1,5 @@
 #!/bin/bash
-# Assemble from an unmodified release tag without touching the user's worktree.
+# Add the Elixir entry point to a temporary export of the tagged application.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=${1:-"$HOME/Code/github.com/joshrotenberg/hexpm-mcp"}
@@ -16,6 +16,7 @@ commit=48fe80e58903beadc8ee28913080d2783b01de99
   exit 1
 }
 git -C "$repo" archive "$commit" | tar -x -C "$work/src"
+cp examples/hexpm/entry.ex "$work/src/lib/hexpm_tinfoil_cli.ex"
 (
   cd "$work/src"
   unset BURRITO_TARGET SNODO_PATH CHEER_PATH TINFOIL_PATH MIX_BUILD_PATH MIX_DEPS_PATH
@@ -44,9 +45,10 @@ grep -q 'outside allowed roots' "$work/refusal"
 fixed="$work/hexpm_mcp"
 "$tool" native repair "$rel" --allow "$openssl" -o "$fixed"
 "$tool" native verify "$fixed" --min-macos "$min_macos"
-"$tool" pack "$fixed" --application hexpm_mcp --min-macos "$min_macos" -o "$work/run/stock"
-"$tool" pack "$rel" --application hexpm_mcp --allow "$openssl" --min-macos "$min_macos" \
-  --launcher "$here/target/release/hexpm-launcher" -o dist/hexpm_mcp
+# With no entry option, Tinfoil starts the OTP app named after the release.
+"$tool" pack "$fixed" --min-macos "$min_macos" -o "$work/run/otp"
+"$tool" pack "$fixed" --entry HexpmTinfoil.CLI --min-macos "$min_macos" -o "$work/run/staged"
+"$tool" pack "$rel" --entry HexpmTinfoil.CLI --allow "$openssl" --min-macos "$min_macos" -o dist/hexpm_mcp
 "$tool" native inspect "$rel" | cmp - "$work/plan"
 mv "$fixed/native/legacy.dylib" "$work/removed-provider"
 if "$tool" native verify "$fixed" >"$work/provider-log" 2>&1; then
@@ -56,18 +58,21 @@ fi
 grep -q 'missing bundled OpenSSL legacy provider' "$work/provider-log"
 cp dist/hexpm_mcp "$work/run/"
 cd "$work/run"
-for file in stock hexpm_mcp; do
+for file in otp staged hexpm_mcp; do
   codesign --verify --strict "$file"
   "$tool" inspect "$file" > "$file.info"
 done
-cmp stock.info hexpm_mcp.info
+grep -Fxq 'entry=otp:hexpm_mcp' otp.info
+grep -Fxq 'entry=HexpmTinfoil.CLI' hexpm_mcp.info
+cmp staged.info hexpm_mcp.info
 cat hexpm_mcp.info
 # Fail closed if an accidental HTTP fallback is selected in this test.
 isolated() {
   env -i PATH="$PATH" HOME="$PWD/home" TINFOIL_CACHE_DIR="$PWD/cache" HEXPM_MCP_PORT=-1 "$@"
 }
 probe() { isolated "$python" "$here/scripts/check_hexpm.py" "$@"; }
-probe ./stock --transport stdio
+probe ./otp --transport stdio
+isolated HEXPM_SHUTDOWN=SIGINT "$python" "$here/scripts/check_hexpm.py" ./otp --transport stdio
 probe ./hexpm_mcp
 probe ./hexpm_mcp --transport stdio
 probe ./hexpm_mcp -- -t
@@ -89,7 +94,10 @@ plan = json.loads(Path("plan.out").read_text())
 assert plan["status"] == "planned" and not Path(plan["install_dir"]).exists()
 assert Path(plan["binary"]["source"]).samefile("hexpm_mcp")
 PY
+# Explicit CLI choices take precedence over the standalone defaults.
+isolated ./hexpm_mcp init --binary "$PWD/otp" --dry-run --host codex --codex-bin /usr/bin/true --output json > override.out
+"$python" -c 'import json, pathlib; assert pathlib.Path(json.load(open("override.out"))["binary"]["source"]).samefile("otp")'
 if [[ ${HEXPM_LIVE:-0} == 1 ]]; then
   isolated HEXPM_LIVE=1 "$python" "$here/scripts/check_hexpm.py" ./hexpm_mcp
 fi
-echo "PASS hexpm-mcp CLI, OTP startup, stock and custom launchers, init dry run and stdio"
+echo "PASS hexpm-mcp CLI, OTP startup, stock launcher, init dry run and stdio"

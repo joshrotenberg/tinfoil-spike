@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/cli", "crates/native", "crates/runtime", "crates/launcher", "examples/hexpm"]
-exclude = ["examples/custom"]
+members = ["crates/cli", "crates/native", "crates/runtime", "crates/launcher"]
 
 [profile.release]
 strip = true
