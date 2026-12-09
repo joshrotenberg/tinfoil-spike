@@ -1,6 +1,6 @@
 //! Project tools stop at an assembled release and a validated launch target.
 //! The packer owns native repair, archiving, signing and publication.
-mod mix;
+pub(super) mod mix;
 
 use super::{PackageOptions, pack};
 use anyhow::{Context, Result, ensure};
@@ -15,6 +15,7 @@ pub(super) struct Assembly {
 struct Request<'a> {
     release: Option<&'a str>,
     entry: Option<&'a str>,
+    application: Option<&'a str>,
     fetch_deps: bool,
 }
 
@@ -37,16 +38,16 @@ pub(super) fn run(
     let adapter = ADAPTERS.iter().find(|a| a.matches(&project)).context(
         "no supported project here; run tinfoil build in a directory containing mix.exs",
     )?;
-    let entry = options.entry()?;
     let stage = tempfile::Builder::new()
         .prefix("tinfoil-build-")
         .tempdir()?;
     let assembly = adapter.assemble(
         &project,
-        stage.path(),
+        &stage.path().canonicalize()?,
         Request {
             release: release.as_deref(),
-            entry: entry.as_deref(),
+            entry: options.entry.as_deref(),
+            application: options.application.as_deref(),
             fetch_deps: !no_deps_get,
         },
     )?;

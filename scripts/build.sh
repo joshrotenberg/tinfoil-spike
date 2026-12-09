@@ -109,6 +109,9 @@ echo 'unrelated' > dist/existing
 reject 'refusing to replace' -o dist/existing
 [[ $(cat dist/existing) == unrelated ]]
 reject 'main/1' --entry Tool.Invalid
+reject 'use --application' --entry otp:tool
+reject 'expected a module' --entry 'Tool.CLI.main([])'
+reject 'invalid OTP application name' --application 'bad-name'
 reject 'no OTP callback' --application tool
 sed -i '' 's/main_module: Tool.CLI/main_module: Tool.CLI, app: nil/' mix.exs
 "$tool" build --no-deps-get

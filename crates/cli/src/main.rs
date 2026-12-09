@@ -1,7 +1,7 @@
 mod build;
 mod pack;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 use tinfoil_native::{MacOsVersion, Plan};
@@ -49,10 +49,10 @@ enum Action {
 
 #[derive(Args)]
 struct PackageOptions {
-    /// Elixir module implementing main/1.
+    /// Toolchain entry point. For Mix, an Elixir module implementing main/1.
     #[arg(long, conflicts_with = "application")]
     entry: Option<String>,
-    /// OTP application to start instead of an Elixir module.
+    /// OTP application to start.
     #[arg(long)]
     application: Option<String>,
     /// Permit bundling libraries and recipe files under this directory. Repeatable.
@@ -61,22 +61,6 @@ struct PackageOptions {
     /// Reject a launcher or payload that cannot declare support for this macOS version.
     #[arg(long, value_name = "VERSION")]
     min_macos: Option<MacOsVersion>,
-}
-
-impl PackageOptions {
-    fn entry(&self) -> Result<Option<String>> {
-        if let Some(module) = &self.entry {
-            ensure!(!module.contains(':'), "use --application for OTP apps");
-        }
-        let entry = self
-            .entry
-            .clone()
-            .or_else(|| self.application.as_ref().map(|app| format!("otp:{app}")));
-        if let Some(entry) = &entry {
-            tinfoil_runtime::mix::validate_entry(entry)?;
-        }
-        Ok(entry)
-    }
 }
 
 #[derive(Subcommand)]

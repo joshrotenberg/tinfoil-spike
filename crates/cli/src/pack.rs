@@ -1,5 +1,8 @@
 //! Common release validation, native staging and signed executable publication.
-use super::{PackageOptions, build::Assembly};
+use super::{
+    PackageOptions,
+    build::{Assembly, mix},
+};
 use anyhow::{Context, Result, ensure};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -14,23 +17,26 @@ enum Source {
 }
 
 pub(super) fn existing(root: &Path, output: &Path, options: &PackageOptions) -> Result<()> {
-    pack(
+    // The standalone pack command currently accepts Mix releases only.
+    let root = root.canonicalize().context("locate release directory")?;
+    let name = release_name(&root)?;
+    let entry = mix::entry_override(options.entry.as_deref(), options.application.as_deref())?
+        .unwrap_or_else(|| format!("otp:{name}"));
+    let assembly = Assembly {
         root,
-        options.entry()?.map(Launch::MixEval),
-        output,
-        options,
-        Source::Existing,
-    )
+        launch: Launch::MixEval(entry),
+    };
+    pack(assembly, output, options, Source::Existing)
 }
 
 pub(super) fn assembled(assembly: Assembly, output: &Path, options: &PackageOptions) -> Result<()> {
-    pack(
-        &assembly.root,
-        Some(assembly.launch),
-        output,
-        options,
-        Source::Project,
-    )
+    pack(assembly, output, options, Source::Project)
+}
+
+fn release_name(root: &Path) -> Result<&str> {
+    root.file_name()
+        .and_then(|n| n.to_str())
+        .context("expected release directory")
 }
 
 fn add_files<W: std::io::Write>(tar: &mut tar::Builder<W>, root: &Path, dir: &Path) -> Result<()> {
@@ -65,18 +71,12 @@ fn codesign(path: &Path, args: &[&str]) -> Result<()> {
 }
 
 fn pack(
-    root: &Path,
-    launch: Option<Launch>,
+    Assembly { root, launch }: Assembly,
     output: &Path,
     options: &PackageOptions,
     source: Source,
 ) -> Result<()> {
-    let root = root.canonicalize().context("locate release directory")?;
-    let name = root
-        .file_name()
-        .and_then(|n| n.to_str())
-        .context("expected release directory")?;
-    let launch = launch.unwrap_or_else(|| Launch::MixEval(format!("otp:{name}")));
+    let name = release_name(&root)?;
     let host = std::env::current_exe()?.with_file_name("tinfoil-launcher");
     let script = root.join("bin").join(name);
     ensure!(

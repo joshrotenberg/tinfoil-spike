@@ -22,12 +22,20 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 "$tool" inspect "$work/implicit" > "$work/implicit.info"
 grep -Fxq 'entry=otp:demo' "$work/implicit.info"
 "$tool" inspect "$work/explicit" | cmp - "$work/implicit.info"
-if "$tool" pack "$release" --application demo --entry Demo.CLI -o "$work/conflict" 2>"$work/error"; then
-  echo 'packer accepted conflicting entry options' >&2
-  exit 1
-fi
-grep -q 'cannot be used with' "$work/error"
-[[ ! -e "$work/conflict" ]]
+reject_entry() {
+  local diagnostic=$1
+  shift
+  if "$tool" pack "$release" "$@" -o "$work/rejected" 2>"$work/error"; then
+    echo "packer accepted invalid entry options: $*" >&2
+    exit 1
+  fi
+  grep -Fq -- "$diagnostic" "$work/error"
+  [[ ! -e "$work/rejected" ]]
+}
+reject_entry 'cannot be used with' --application demo --entry Demo.CLI
+reject_entry 'use --application' --entry otp:demo
+reject_entry 'expected a module' --entry 'Demo.CLI.main([])'
+reject_entry 'invalid OTP application name' --application 'bad-name'
 
 # A damaged installation must fail before publishing a bundle.
 cp "$tool" "$work/tinfoil"

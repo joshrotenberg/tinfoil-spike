@@ -10,6 +10,24 @@ use std::{
 
 pub(super) struct Mix;
 
+// The lower-level pack command also accepts Mix releases. Keep its entry
+// encoding here so the adapter interface never imposes Elixir syntax.
+pub(crate) fn entry_override(
+    module: Option<&str>,
+    application: Option<&str>,
+) -> Result<Option<String>> {
+    if let Some(module) = module {
+        ensure!(!module.contains(':'), "use --application for OTP apps");
+    }
+    let entry = module
+        .map(str::to_owned)
+        .or_else(|| application.map(|app| format!("otp:{app}")));
+    if let Some(entry) = &entry {
+        tinfoil_runtime::mix::validate_entry(entry)?;
+    }
+    Ok(entry)
+}
+
 impl Adapter for Mix {
     fn matches(&self, project: &Path) -> bool {
         project.join("mix.exs").is_file()
@@ -19,6 +37,7 @@ impl Adapter for Mix {
         if let Some(name) = request.release {
             ensure!(tinfoil_runtime::valid_app(name), "invalid --release name");
         }
+        let entry = entry_override(request.entry, request.application)?;
         let helper = stage.join("assemble.exs");
         fs::write(&helper, include_str!("assemble.exs"))?;
         let mut cmd = Command::new("elixir");
@@ -28,7 +47,7 @@ impl Adapter for Mix {
             .arg(&helper)
             .arg("tinfoil.assemble")
             .arg(stage)
-            .arg(request.entry.unwrap_or(""))
+            .arg(entry.as_deref().unwrap_or(""))
             .arg(if request.fetch_deps { "fetch" } else { "skip" })
             .args(request.release)
             .stdout(Stdio::from(std::io::stderr()));
