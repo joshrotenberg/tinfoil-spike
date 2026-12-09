@@ -34,7 +34,8 @@ cp examples/hexpm/entry.ex "$work/src/lib/hexpm_tinfoil_cli.ex"
   fi
   mix deps.get --only prod --check-locked
   # The runtime job consumes this build output on both platforms.
-  "$tool" build --no-deps-get --entry HexpmTinfoil.CLI "${flags[@]}" -o "$here/dist/hexpm_mcp"
+  "$here/scripts/build-fixture.sh" "$tool" "$here/dist/hexpm_mcp" \
+    --no-deps-get --entry HexpmTinfoil.CLI "${flags[@]}"
   # Assemble a second release to exercise the lower-level commands below.
   mix release --overwrite
 )

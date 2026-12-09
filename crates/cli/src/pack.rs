@@ -112,7 +112,14 @@ fn pack(
     }
     let plan = Plan::inspect(&root)?;
     #[cfg(target_os = "linux")]
-    tinfoil_native::check_launcher(&host)?;
+    let plan = {
+        tinfoil_native::check_launcher(&host)?;
+        if options.strip_debug {
+            plan.strip_beam_debug()?
+        } else {
+            plan
+        }
+    };
     #[cfg(target_os = "macos")]
     {
         let launcher_minimum = tinfoil_native::check_launcher(&host)?;

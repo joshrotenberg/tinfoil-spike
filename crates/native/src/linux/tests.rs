@@ -83,3 +83,40 @@ fn inspect_reads_program_headers_and_rejects_wrong_architecture() {
     fs::write(&path, b"\x7fELF").unwrap();
     assert!(elf::read(&path).is_err());
 }
+
+#[test]
+fn strip_debug_only_changes_staged_erts_and_is_idempotent() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let release = temp.path().join("demo");
+    let beam = Path::new("erts-17/bin/beam.smp");
+    let helper = Path::new("lib/demo/priv/beam.smp");
+    for file in [beam, helper] {
+        fs::create_dir_all(release.join(file).parent().unwrap())?;
+    }
+    let src = temp.path().join("demo.c");
+    fs::write(&src, "int main(void) { return 0; }")?;
+    assert!(
+        Command::new("cc")
+            .arg("-g")
+            .arg(src)
+            .arg("-o")
+            .arg(release.join(beam))
+            .status()?
+            .success()
+    );
+    fs::set_permissions(release.join(beam), fs::Permissions::from_mode(0o555))?;
+    fs::copy(release.join(beam), release.join(helper))?;
+    let original = fs::read(release.join(beam))?;
+    let output = temp.path().join("staged");
+    let plan = Plan::inspect(&release)?.strip_beam_debug()?;
+    assert!(plan.needs_repair());
+    plan.repair(&output, &[])?;
+    assert_eq!(fs::read(release.join(beam))?, original);
+    assert_eq!(fs::read(output.join(helper))?, original);
+    assert!(!elf::has_debug_sections(&output.join(beam))?);
+    assert_eq!(
+        output.join(beam).metadata()?.permissions().mode() & 0o777,
+        0o555
+    );
+    Plan::inspect(&output)?.strip_beam_debug()?.verify_clean()
+}

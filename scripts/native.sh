@@ -25,6 +25,7 @@ mkdir -p dist "$work/run/home"
 cargo build --workspace --release --locked
 tool="$PWD/target/release/tinfoil"
 out="$PWD/dist"
+build_fixture="$PWD/scripts/build-fixture.sh"
 export MIX_ENV=prod
 unset MIX_BUILD_PATH MIX_DEPS_PATH EXQLITE_USE_SYSTEM EXQLITE_SYSTEM_CFLAGS EXQLITE_SYSTEM_LDFLAGS
 
@@ -67,7 +68,7 @@ else
     exit 1
   fi
 fi
-(cd examples/exqlite && "$tool" build --no-deps-get "${flags[@]}" -o "$out/exqlite_demo")
+(cd examples/exqlite && "$build_fixture" "$tool" "$out/exqlite_demo" --no-deps-get "${flags[@]}")
 run_bundle exqlite_demo 'exqlite rows=2 sum=42'
 
 # Check the two ELF imports independently of Tinfoil's inspector.
@@ -100,8 +101,8 @@ else
   grep -F 'outside allowed roots' "$work/error"
   [[ ! -e "$work/unapproved" ]]
 fi
-(cd examples/rustler && TINFOIL_FIXTURE_LIBS="$libs" "$tool" build --no-deps-get --allow "$libs" \
-    "${flags[@]}" -o "$out/rustler_demo")
+(cd examples/rustler && TINFOIL_FIXTURE_LIBS="$libs" "$build_fixture" "$tool" "$out/rustler_demo" \
+    --no-deps-get --allow "$libs" "${flags[@]}")
 "$tool" native inspect "$rust" > "$work/rust-plan-after"
 cmp "$work/rust-plan" "$work/rust-plan-after"
 # The input release must still require both originals. The bundle must need neither.

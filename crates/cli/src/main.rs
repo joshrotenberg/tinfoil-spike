@@ -60,6 +60,10 @@ struct PackageOptions {
     /// Permit bundling libraries and recipe files under this directory. Repeatable.
     #[arg(long)]
     allow: Vec<PathBuf>,
+    #[cfg(target_os = "linux")]
+    /// Remove debug sections from the bundled ERTS beam.smp using GNU strip.
+    #[arg(long)]
+    strip_debug: bool,
     #[cfg(target_os = "macos")]
     /// Reject a launcher or payload that cannot declare support for this macOS version.
     #[arg(long, value_name = "VERSION")]

@@ -12,11 +12,17 @@ use std::process::Command;
 use std::{fmt, fs};
 use walkdir::WalkDir;
 
+#[derive(Default)]
+struct Edit {
+    runpath: Option<String>,
+    strip_debug: bool,
+}
+
 pub struct Plan {
     root: PathBuf,
     images: Vec<PathBuf>,
     copies: BTreeMap<PathBuf, PathBuf>,
-    edits: BTreeMap<PathBuf, String>,
+    edits: BTreeMap<PathBuf, Edit>,
     system: BTreeSet<String>,
 }
 
@@ -227,11 +233,30 @@ impl Plan {
             }
             let runpath = paths.into_iter().collect::<Vec<_>>().join(":");
             if image.legacy_rpath || image.search.as_deref().unwrap_or_default() != runpath {
-                plan.edits.insert(dest.clone(), runpath);
+                plan.edits.entry(dest.clone()).or_default().runpath = Some(runpath);
             }
             plan.images.push(dest);
         }
         Ok(plan)
+    }
+
+    /// Schedule debug removal only for the runtime in the release layout.
+    /// Never strip a NIF, an application helper, or the original release.
+    pub fn strip_beam_debug(mut self) -> Result<Self> {
+        let mut found = false;
+        for dest in &self.images {
+            if dest.components().count() == 3
+                && dest.as_os_str().as_encoded_bytes().starts_with(b"erts-")
+                && dest.ends_with("bin/beam.smp")
+            {
+                found = true;
+                if elf::has_debug_sections(&self.root.join(dest))? {
+                    self.edits.entry(dest.clone()).or_default().strip_debug = true;
+                }
+            }
+        }
+        ensure!(found, "expected an ELF runtime at erts-*/bin/beam.smp");
+        Ok(self)
     }
 
     pub fn needs_repair(&self) -> bool {
@@ -248,26 +273,35 @@ impl Plan {
 
     pub fn repair(&self, output: &Path, allow: &[PathBuf]) -> Result<()> {
         let stage = crate::stage(&self.root, output, &self.copies, allow, &[], &[])?;
-        for (dest, runpath) in &self.edits {
+        for (dest, edit) in &self.edits {
             let path = stage.path().join(dest);
             let saved = path.metadata()?.permissions();
             fs::set_permissions(&path, fs::Permissions::from_mode(saved.mode() | 0o200))?;
-            let mut cmd = Command::new("patchelf");
-            if runpath.is_empty() {
-                cmd.arg("--remove-rpath");
-            } else {
-                cmd.arg("--set-rpath").arg(runpath);
+            if edit.strip_debug {
+                let before = path.metadata()?.len();
+                run_tool(Command::new("/usr/bin/strip").arg("--strip-debug"), &path)
+                    .context("strip beam.smp debug info (requires GNU binutils)")?;
+                ensure!(
+                    !elf::has_debug_sections(&path)?,
+                    "debug sections remain in {}",
+                    dest.display()
+                );
+                eprintln!(
+                    "Stripped {} ({} -> {} bytes)",
+                    dest.display(),
+                    before,
+                    path.metadata()?.len()
+                );
             }
-            let result = cmd
-                .arg(&path)
-                .output()
-                .context("run patchelf to relocate ELF libraries")?;
-            ensure!(
-                result.status.success(),
-                "patchelf {}: {}",
-                dest.display(),
-                String::from_utf8_lossy(&result.stderr).trim()
-            );
+            if let Some(runpath) = &edit.runpath {
+                let mut cmd = Command::new("patchelf");
+                if runpath.is_empty() {
+                    cmd.arg("--remove-rpath");
+                } else {
+                    cmd.arg("--set-rpath").arg(runpath);
+                }
+                run_tool(&mut cmd, &path)?;
+            }
             fs::set_permissions(&path, saved)?;
         }
         Self::inspect(stage.path())?.verify_clean()?;
@@ -276,11 +310,30 @@ impl Plan {
     }
 }
 
+fn run_tool(cmd: &mut Command, path: &Path) -> Result<()> {
+    let result = cmd
+        .arg(path)
+        .output()
+        .with_context(|| format!("run {cmd:?}"))?;
+    ensure!(
+        result.status.success(),
+        "{cmd:?}: {}",
+        String::from_utf8_lossy(&result.stderr).trim()
+    );
+    Ok(())
+}
+
 impl fmt::Display for Plan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for image in &self.images {
             writeln!(f, "{}", image.display())?;
-            if let Some(path) = self.edits.get(image) {
+            let Some(edit) = self.edits.get(image) else {
+                continue;
+            };
+            if edit.strip_debug {
+                writeln!(f, "  strip debug sections")?;
+            }
+            if let Some(path) = &edit.runpath {
                 if path.is_empty() {
                     writeln!(f, "  remove search path")?;
                 } else {

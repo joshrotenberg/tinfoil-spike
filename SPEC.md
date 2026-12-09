@@ -132,6 +132,8 @@ The [Linux backend](crates/native/src/linux.rs) reads ELF64 program headers and 
 
 External libraries are copied under their requested names into `native/` after canonical path checks against `--allow`. The packer uses `patchelf` to set a separate `$ORIGIN`-relative RUNPATH on each importer or remove unused build paths. It verifies the staged tree before packaging. [The Rustler fixture](scripts/native.sh) checks the NIF → bridge → leaf chain with `readelf`, hides both originals and runs the executable again. Exqlite builds SQLite into its NIF.
 
+On Linux, `build` and `pack` accept `--strip-debug`. The ELF scanner selects only `erts-*/bin/beam.smp` with embedded debug sections. The packer runs GNU `strip --strip-debug` on a private copy before RUNPATH edits, restores permissions and verifies the staged release. [The fixture script](scripts/build-fixture.sh) builds a control and a stripped executable for each application on the same runner, checks the extracted section tables and compares their output and compressed sizes. Only the stripped executables go to the clean runtime job.
+
 [The Linux workflow](.github/workflows/linux-portability.yml) targets Ubuntu 24.04 for both the build runner and a fresh runtime container. It checks a live Hex lookup and inspects `/proc/<pid>/maps` for the extracted ERTS and crypto NIF and the distro’s libcrypto. It makes no compatibility claim for older glibc versions, musl, other distributions or other architectures. The inspector does not infer symbol version floors, inherited search paths or arbitrary runtime loads.
 
 ## macOS deployment targets

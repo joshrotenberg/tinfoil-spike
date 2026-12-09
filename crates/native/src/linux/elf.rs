@@ -16,6 +16,21 @@ pub(super) struct Image {
     pub legacy_rpath: bool,
 }
 
+pub(super) fn has_debug_sections(path: &Path) -> Result<bool> {
+    use object::{Object, ObjectSection, read::elf::ElfFile64};
+
+    let bytes = std::fs::read(path)?;
+    let file = ElfFile64::<LittleEndian>::parse(bytes.as_slice())
+        .with_context(|| format!("read {}", path.display()))?;
+    for section in file.sections() {
+        let name = section.name_bytes()?;
+        if name.starts_with(b".debug_") || name.starts_with(b".zdebug_") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn read(path: &Path) -> Result<Option<Image>> {
     let mut file = File::open(path)?;
     let mut prefix = [0; 4];

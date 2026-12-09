@@ -16,6 +16,23 @@ release=examples/demo/_build/prod/rel/demo
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 "$tool" pack "$release" --entry Demo.CLI -o dist/demo
 
+if [[ $platform == Linux ]]; then
+  # Exercise pack on one fixed input. The unstripped control must stay intact.
+  sha256sum "$release"/erts-*/bin/beam.smp > "$work/original"
+  "$tool" pack "$release" --entry Demo.CLI --strip-debug -o "$work/lean"
+  sha256sum --check "$work/original"
+  TINFOIL_CACHE_DIR="$work/lean-cache" "$work/lean" info > "$work/lean-info"
+  readelf -SW "$work"/lean-cache/*/erts-*/bin/beam.smp > "$work/sections"
+  if grep -E '[[:space:]]\.z?debug_' "$work/sections"; then
+    echo 'pack left debug sections in beam.smp' >&2
+    exit 1
+  fi
+  readelf -SW "$release"/erts-*/bin/beam.smp > "$work/input-sections"
+  if grep -Eq '[[:space:]]\.z?debug_' "$work/input-sections"; then
+    [[ $(stat -c %s "$work/lean") -lt $(stat -c %s dist/demo) ]]
+  fi
+fi
+
 # The OTP default must encode the same entry as an explicit application.
 # Only the CLI entry runs here, since demo has no OTP callback to shut down the VM.
 "$tool" pack "$release" -o "$work/implicit"

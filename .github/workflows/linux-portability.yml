@@ -26,7 +26,7 @@ jobs:
         run: |
           test "$(uname -m)" = x86_64
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends patchelf
+          sudo apt-get install -y --no-install-recommends binutils patchelf
           elixir --version
           rustc --version
           patchelf --version

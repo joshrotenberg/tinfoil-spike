@@ -94,6 +94,8 @@ stage=$(mktemp -d)
 
 Linux bundles use the host’s glibc and standard shared libraries, including OpenSSL 3 for the Hex server. A compatible runtime also needs the usual Unix shell utilities and CA certificates for HTTPS. The cache defaults to `$XDG_CACHE_HOME/tinfoil-spike` or `~/.cache/tinfoil-spike`. Set `TINFOIL_CACHE_DIR` to choose a different location on an executable filesystem.
 
+Use `tinfoil build --strip-debug` or `tinfoil pack RELEASE --strip-debug -o FILE` to reduce Linux bundle size. This runs GNU `strip --strip-debug` on the staged `erts-*/bin/beam.smp` before compression. It skips runtimes that already lack debug sections. The original release, application code and NIFs retain their debug information. Omit the flag if you need native source locations when debugging the bundled VM.
+
 For private libraries, give each importing binary a RUNPATH to its direct dependencies at build time and pass the corresponding `--allow` directories. Tinfoil uses `patchelf` on a staged copy to replace build paths with paths relative to the importing file. [ELF details and limitations](SPEC.md#linux-x86-64)
 
 ## Check the minimum macOS version
