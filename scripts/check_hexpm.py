@@ -23,6 +23,36 @@ def check(condition, detail):
         raise RuntimeError(detail)
 
 
+def check_loaded_libraries(pid):
+    cache = Path(os.environ["TINFOIL_CACHE_DIR"]).resolve()
+    if sys.platform == "linux":
+        # A single image has several mappings. Keep spaces in the pathname.
+        rows = Path(f"/proc/{pid}/maps").read_text().splitlines()
+        paths = {Path(parts[5]) for row in rows if len(parts := row.split(None, 5)) == 6
+                 and parts[5].startswith("/")}
+        for lib in ("beam.smp", "crypto.so"):
+            matches = [path for path in paths if path.name == lib]
+            check(len(matches) == 1 and cache in matches[0].parents, (lib, matches))
+        crypto = [p for p in paths if p.name.startswith("libcrypto.so")]
+        check(len(crypto) == 1 and crypto[0].name == "libcrypto.so.3"
+              and crypto[0].parent in (Path("/usr/lib/x86_64-linux-gnu"), Path("/lib/x86_64-linux-gnu")), crypto)
+        print("PASS live Hex lookup with bundled ERTS and crypto NIF and system OpenSSL 3")
+        return
+
+    paths = subprocess.check_output(
+        ["/usr/sbin/lsof", "-nP", "-Fn", "-p", str(pid)], text=True, timeout=4)
+    paths = [Path(line[1:]) for line in paths.splitlines() if line.startswith("n/")]
+    external = [p for p in paths if str(p).startswith(("/opt/homebrew/", "/usr/local/"))
+                and p.suffix in (".so", ".dylib")]
+    check(not external, external)
+    crypto = [p for p in paths if p.match("libcrypto*.dylib")]
+    check(len(crypto) == 1 and crypto[0].name in ("libcrypto.3.dylib", "libcrypto.4.dylib"), crypto)
+    for lib in ["beam.smp", "crypto.so", crypto[0].name, "legacy.dylib"]:
+        matches = [path for path in paths if path.name == lib]
+        check(len(matches) == 1 and cache in matches[0].parents, (lib, matches))
+    print("PASS live Hex lookup, ERTS, crypto NIF, OpenSSL and provider loaded from cache")
+
+
 def probe(argv):
     stop = os.environ.get("HEXPM_SHUTDOWN", "EOF")
     check(stop in ("EOF", "SIGINT", "SIGTERM"), stop)
@@ -84,21 +114,8 @@ def probe(argv):
             if live:
                 result = send("tools/call", {"name": "info", "arguments": {"name": "tinfoil"}}, 5)
                 check(not result.get("isError") and "# tinfoil" in result["content"][0]["text"], result)
-                # The provider is loaded dynamically on the first real TLS request.
                 phase = "native library paths"
-                paths = subprocess.check_output(
-                    ["/usr/sbin/lsof", "-nP", "-Fn", "-p", str(proc.pid)], text=True, timeout=4)
-                paths = [Path(line[1:]) for line in paths.splitlines() if line.startswith("n/")]
-                cache = Path(os.environ["TINFOIL_CACHE_DIR"]).resolve()
-                external = [p for p in paths if str(p).startswith(("/opt/homebrew/", "/usr/local/"))
-                            and p.suffix in (".so", ".dylib")]
-                check(not external, external)
-                crypto = [p for p in paths if p.match("libcrypto*.dylib")]
-                check(len(crypto) == 1 and crypto[0].name in ("libcrypto.3.dylib", "libcrypto.4.dylib"), crypto)
-                for lib in ["beam.smp", "crypto.so", crypto[0].name, "legacy.dylib"]:
-                    matches = [path for path in paths if path.name == lib]
-                    check(len(matches) == 1 and cache in matches[0].parents, (lib, matches))
-                print("PASS live Hex lookup, ERTS, crypto NIF, OpenSSL and provider loaded from cache")
+                check_loaded_libraries(proc.pid)
 
             phase = stop
             signal.alarm(5)

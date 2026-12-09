@@ -2,7 +2,7 @@
 
 **Product decision · 9 December 2026**
 
-Pivot Tinfoil to a Rust CLI. Keep the existing Hex package and its releases available while the new tool proves it can ship an existing user's application. The first milestone is an ordinary Mix release packaged as one executable using the stock launcher. [The spike](README.md) exercises that path on Apple Silicon.
+Pivot Tinfoil to a Rust CLI. Keep the existing Hex package and its releases available while the new tool proves it can ship an existing user's application. The first milestone is an ordinary Mix release packaged as one executable using the stock launcher. [The spike](README.md) exercises that path on Apple Silicon and x86-64 Linux.
 
 ## What a user should be able to do
 
@@ -45,7 +45,7 @@ The [runtime](crates/runtime/src/lib.rs) dispatches a validated launch protocol.
 
 ## Stock launcher
 
-The packer locates `tinfoil-launcher` next to itself. A versioned Mach-O section distinguishes the launcher from an unrelated program. The launcher passes through arguments and standard streams, sets `TINFOIL_BIN_PATH` to the outer executable and uses Unix `exec` for handoff. Erlang gets `+B` to disable the interactive BREAK menu.
+The packer locates `tinfoil-launcher` next to itself. A versioned Mach-O or ELF section distinguishes the launcher from an unrelated program. The launcher passes through arguments and standard streams, sets `TINFOIL_BIN_PATH` to the outer executable and uses Unix `exec` for handoff. Erlang gets `+B` to disable the interactive BREAK menu.
 
 Use `pack` when an existing build pipeline already produces a release. These commands bypass project discovery.
 
@@ -61,12 +61,12 @@ For `pack`, default startup uses the release name as the OTP application. `--app
 ### Packaging and execution
 
 1. Check the release's executable, bundled ERTS and launcher imports. [Resolve and stage native dependencies](#native-dependency-results) before archiving. Produce a sorted tar archive of regular files and directories, preserving executability, then compress it with Zstandard. Reject links and special files in this first implementation.
-2. Work on a copy of the prebuilt launcher. Remove its old signature, check its format marker, attach the payload and update the Mach-O layout. Apply an ad hoc signature to the finished copy, verify it with `codesign --verify --strict`, check the payload and atomically rename it into place.
-3. On a BEAM command, locate the payload in the current executable, validate lengths, digest and metadata, then look up the digest in the cache. The default root is `~/Library/Caches/tinfoil-spike`, overridable with `TINFOIL_CACHE_DIR`.
+2. Work on a copy of the prebuilt launcher and check its format marker. On macOS, remove the old signature, attach the payload, update the Mach-O layout, apply an ad hoc signature and verify it with `codesign --verify --strict`. On Linux, append the payload directly. On both platforms, check the payload and atomically rename the finished executable into place.
+3. On a BEAM command, locate the payload in the current executable, validate lengths, digest and metadata, then look up the digest in the cache. On macOS the default root is `~/Library/Caches/tinfoil-spike`. Linux uses the XDG cache directory. Both accept `TINFOIL_CACHE_DIR`.
 4. On a miss, unpack into a private sibling directory. Reject escaping paths, check the release executable, and publish the complete directory by rename. Concurrent launches may duplicate extraction work, but they must converge on one complete tree. A warm launch reuses it. Invalid existing entries fail closed.
 5. Run the release with distribution disabled. No network fetch or external decompressor is needed at runtime.
 
-The experimental wire format is specific to thin arm64 Mach-O executables. The packer grows the final `__LINKEDIT` segment. Zero padding before the body aligns the following code signature to 16 bytes. The reader uses `LC_CODE_SIGNATURE.dataoff` to find the end of the trailer.
+For thin arm64 Mach-O executables, the packer grows the final `__LINKEDIT` segment. Zero padding before the body aligns the following code signature to 16 bytes. The reader uses `LC_CODE_SIGNATURE.dataoff` to find the end of the trailer.
 
 ```text
 launcher | padding | body | SHA-256(body) | u64le(body length) | TFOIL001 | signature
@@ -124,6 +124,16 @@ This establishes a working local stdio server on one development Mac. A clean Ma
 
 The scanner cannot infer arbitrary runtime loads or data files. Removing run paths may affect plugins loaded later. Add a targeted runtime test for any such library. The current implementation rejects embedded OpenSSL layouts it cannot verify, external frameworks, unresolved weak imports, inherited-only run paths and `@executable_path`. It inspects only the arm64 slice of universal binaries and refuses to edit those binaries. Thin them before repair. An image also needs enough header space for the new load commands. Verification checks dependencies and recipe files, without certifying the provenance, redistribution rights or runtime behavior of third-party libraries.
 
+## Linux x86-64
+
+The [ELF launcher](crates/runtime/src/elf.rs) carries a `.tinfoil.v2` marker section. The packer checks the architecture and marker, then appends the same body, digest, length and magic as on macOS. The Linux trailer ends at EOF. The ELF program headers are unchanged. Strip the launcher before packaging if needed. Stripping the finished bundle can discard its payload.
+
+The [Linux backend](crates/native/src/linux.rs) reads ELF64 program headers and dynamic tags without running the binaries. It expects the glibc x86-64 interpreter. A short list of system sonames, including the C and C++ runtimes and OpenSSL 3, stays on the host. `native inspect` lists these dependencies. Other imports must be bare sonames resolvable from the importing image’s own RPATH or RUNPATH. The scanner ignores the build host’s loader cache and `LD_LIBRARY_PATH`. It refuses missing libraries, conflicting resolutions and private replacements for system libraries.
+
+External libraries are copied under their requested names into `native/` after canonical path checks against `--allow`. The packer uses `patchelf` to set a separate `$ORIGIN`-relative RUNPATH on each importer or remove unused build paths. It verifies the staged tree before packaging. [The Rustler fixture](scripts/native.sh) checks the NIF → bridge → leaf chain with `readelf`, hides both originals and runs the executable again. Exqlite builds SQLite into its NIF.
+
+[The Linux workflow](.github/workflows/linux-portability.yml) targets Ubuntu 24.04 for both the build runner and a fresh runtime container. It checks a live Hex lookup and inspects `/proc/<pid>/maps` for the extracted ERTS and crypto NIF and the distro’s libcrypto. It makes no compatibility claim for older glibc versions, musl, other distributions or other architectures. The inspector does not infer symbol version floors, inherited search paths or arbitrary runtime loads.
+
 ## macOS deployment targets
 
 Read the arm64 slice of every release image and every external image in the copy plan. Use `LC_BUILD_VERSION.minos` for macOS or the older `LC_VERSION_MIN_MACOSX.version`. Ignore the SDK version. Compare major, minor and patch components numerically. For a bundle, include the actual launcher in that calculation. Report all ties, including libraries discovered indirectly. A non-macOS-only image fails inspection.
@@ -136,7 +146,7 @@ On the development Mac, the launcher alone declared 11.0. The hexpm-mcp payload 
 
 1. **Verify portability.** Repeat the hexpm-mcp live test on a clean Mac without Homebrew. Exercise target-specific shared libraries, runtime configuration and NIFs on that machine. Validate signed downloads under quarantine before promising macOS distribution.
 2. **Make the default path convenient.** Ship the packer with a matching prebuilt launcher. Consider optional project configuration once common overrides are known. Keep `pack` as the low-level entry for existing CI pipelines. Define compatibility checks, bounded extraction, cache ownership, cleanup and a signing policy before using untrusted artifacts.
-3. **Add targets one at a time.** Build on matching native CI runners, beginning with Linux x86-64. Verify the ERTS, ABI and native libraries on each target. Treat Windows process behavior, PE signing, ELF packaging and macOS notarization as separate engineering tasks. Defer hosted ERTS downloads and cross-compilation.
+3. **Add targets one at a time.** Build on matching native CI runners, extending coverage beyond Linux x86-64 and macOS arm64. Verify the ERTS, ABI and native libraries on each target. Treat Windows process behavior, PE signing, glibc compatibility and macOS notarization as separate engineering tasks. Defer hosted ERTS downloads and cross-compilation.
 4. **Move distribution behind the CLI.** Reuse Tinfoil's existing workflow and installer behavior as the acceptance suite. Keep packaging local by default and require an explicit publishing action. Apply the migration gate above.
 
 Standalone `.exs` scripts, `Mix.install`, other BEAM build tools, remote clients and a generic daemon protocol are future experiments. None is required to validate the first release workflow.

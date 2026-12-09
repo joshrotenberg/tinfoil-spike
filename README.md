@@ -1,6 +1,6 @@
 # Tinfoil bundling spike
 
-Tinfoil builds a single runnable executable from a BEAM project. The first supported toolchain is **Elixir with Mix on Apple Silicon**. The executable includes ERTS and unpacks into a private cache on first use. [Design and limits](SPEC.md)
+Tinfoil builds a single runnable executable from a BEAM project. The first supported toolchain is **Elixir with Mix** on Apple Silicon and x86-64 Linux (glibc). The executable includes ERTS and unpacks into a private cache on first use. [Design and limits](SPEC.md)
 
 ## Quick start
 
@@ -11,9 +11,9 @@ tinfoil build
 ./dist/my_app
 ```
 
-Replace `my_app` with the release name printed by the command. Only that executable needs to be copied to a compatible Mac.
+Replace `my_app` with the release name printed by the command. Copy the executable to a compatible machine running the same OS and architecture. Build separately on each target.
 
-To try the spike from source, use Rust (edition 2024), Xcode command line tools, Elixir 1.20 and OTP 29. Build the tool once from this repository and keep the stock launcher beside it.
+To try the spike from source, use Rust (edition 2024), Elixir 1.20 and OTP 29. Install the Xcode command line tools on macOS or `build-essential`, `binutils` and `patchelf` on Ubuntu 24.04. Build the tool once from this repository and keep the stock launcher beside it.
 
 ```sh
 cargo build --release --locked --workspace
@@ -39,7 +39,7 @@ If several entries match, the build asks you to choose. Dependencies are exclude
 ```sh
 tinfoil build --release api --application my_api
 tinfoil build --entry MyApp.CLI -o dist/my-tool
-tinfoil build --allow /absolute/path/to/vendor/lib --min-macos 26.0
+tinfoil build --allow /absolute/path/to/vendor/lib
 ```
 
 `--entry` directly calls `Module.main/1` without starting the app. `--application` starts an OTP app and its dependencies. Inside Elixir, `System.argv()` returns the arguments and `System.fetch_env!("TINFOIL_BIN_PATH")` returns the outer executable path. Build creates output directories and refuses to replace unrelated files.
@@ -59,13 +59,13 @@ mcp-repl -e 'call info {"name":"tinfoil"}' -- "$PWD/dist/hexpm_mcp"
 
 [The build script](scripts/hexpm.sh) verifies the tag, exports a temporary source tree and adds [one Elixir entry module](examples/hexpm/entry.ex) to that copy. Version 0.3.10 normally selects stdio and finds the installer path through Burrito. The module supplies these defaults through ordinary arguments. The original checkout, Mix configuration and lockfile stay untouched. The script also exercises the default OTP entry with explicit `--transport stdio`.
 
-The test uses Python 3 and OTP 29 linked to Homebrew OpenSSL 4. The build automatically handles OTP’s Homebrew OpenSSL dependency. The lower-level repair tests supply the installation prefix explicitly. Use `HEXPM_LIVE=1` to include the live lookup and inspect loaded libraries. Installer checks use `init --dry-run` and leave host configuration alone.
+The test uses Python 3 and OTP 29. On macOS, the build includes OTP’s Homebrew OpenSSL 4 dependency. The lower-level repair tests supply the installation prefix explicitly. On Ubuntu the application uses the system OpenSSL 3 library. Use `HEXPM_LIVE=1` to include the live lookup and inspect loaded libraries. Installer checks use `init --dry-run` and leave host configuration alone.
 
 ## Inspect and repair native dependencies
 
-[The native crate](crates/native/src/lib.rs) runs inside `build` and `pack` on Apple Silicon. It examines the assembled release, including ERTS, executables and NIFs. It stages a copy if a file needs editing. A launcher must link only to system libraries because it starts before the payload is available.
+[The native crate](crates/native/src/lib.rs) runs inside `build` and `pack` on both platforms. It examines the assembled release, including ERTS, executables and NIFs. It stages a copy if a file needs editing. A launcher must link only to system libraries because it starts before the payload is available.
 
-Run the two [NIF fixtures](scripts/native.sh) with Rust, Elixir, Hex, make and the Xcode command line tools installed. The first run fetches locked dependencies. The script leaves both the original releases and the signed bundles available for inspection.
+Run the two [NIF fixtures](scripts/native.sh) with Hex and the build tools from the quick start installed. The first run fetches locked dependencies. The script leaves both the original releases and the bundled executables available for inspection.
 
 ```sh
 ./scripts/native.sh
@@ -86,7 +86,15 @@ stage=$(mktemp -d)
 "$tool" native verify "$stage/rustler_demo"
 ```
 
-`native verify` rescans an unpacked tree for remaining repairs and checks the OpenSSL runtime files. `tinfoil inspect <executable>` checks the bundle digest and displays metadata. Neither command exercises application code. See [native dependency results](SPEC.md#native-dependency-results) for the runtime tests and macOS restrictions.
+`native verify` rescans an unpacked tree for remaining repairs and checks any bundled Homebrew OpenSSL runtime files. `tinfoil inspect <executable>` checks the bundle digest and displays metadata. Neither command exercises application code. See [native dependency results](SPEC.md#native-dependency-results) for the runtime tests and macOS restrictions.
+
+## Linux portability
+
+[Linux CI](.github/workflows/linux-portability.yml) builds all three executables on x86-64 Ubuntu 24.04. A second job downloads only the binaries and probes, then runs them as an unprivileged user in a fresh Ubuntu 24.04 container. It has no Erlang, Elixir, Rust or Tinfoil installation. Python drives the test. A live Hex request checks TLS and the process’s loaded libraries.
+
+Linux bundles use the host’s glibc and standard shared libraries, including OpenSSL 3 for the Hex server. A compatible runtime also needs the usual Unix shell utilities and CA certificates for HTTPS. The cache defaults to `$XDG_CACHE_HOME/tinfoil-spike` or `~/.cache/tinfoil-spike`. Set `TINFOIL_CACHE_DIR` to choose a different location on an executable filesystem.
+
+For private libraries, give each importing binary a RUNPATH to its direct dependencies at build time and pass the corresponding `--allow` directories. Tinfoil uses `patchelf` on a staged copy to replace build paths with paths relative to the importing file. [ELF details and limitations](SPEC.md#linux-x86-64)
 
 ## Check the minimum macOS version
 
@@ -120,6 +128,8 @@ On macOS 27.2.1 arm64, Rust 1.100.1, Elixir 1.20.5 and OTP 29 the demo was about
 The spike reads whole bundles into memory and assumes a trusted private cache. If the runtime reports a damaged cache entry, move the named digest directory aside and retry. See [the limits and next tests](SPEC.md#work-after-the-spike).
 
 ## Verification
+
+Run the last command in the clean runtime environment on Linux or on a Mac with Homebrew installed.
 
 ```sh
 cargo fmt --all -- --check

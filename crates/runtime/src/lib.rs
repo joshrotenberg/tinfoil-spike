@@ -1,6 +1,11 @@
 //! Internal bundle format and extraction shared by the packer and its launcher.
 mod cache;
-mod macho;
+#[cfg(target_os = "linux")]
+#[path = "elf.rs"]
+mod executable;
+#[cfg(target_os = "macos")]
+#[path = "macho.rs"]
+mod executable;
 pub mod mix;
 
 use anyhow::{Context, Result, ensure};
@@ -54,7 +59,8 @@ impl Launch {
     }
 }
 
-/// Pack an already unsigned copy of a launcher. The caller signs the result.
+/// Attach the bundle to a stock launcher. On macOS the caller removes the
+/// original signature first and signs the result.
 pub fn attach(host: &mut Vec<u8>, name: &str, launch: &Launch, archive: &[u8]) -> Result<()> {
     ensure!(valid_app(name), "invalid release name");
     launch.validate()?;
@@ -65,7 +71,7 @@ pub fn attach(host: &mut Vec<u8>, name: &str, launch: &Launch, archive: &[u8]) -
     payload.extend_from_slice(&Sha256::digest(&payload));
     payload.extend_from_slice(&len.to_le_bytes());
     payload.extend_from_slice(MAGIC);
-    macho::append(host, &payload)
+    executable::append(host, &payload)
 }
 
 pub struct Bundle {
@@ -78,7 +84,7 @@ pub struct Bundle {
 impl Bundle {
     pub fn open(path: &Path) -> Result<Self> {
         let file = fs::read(path).with_context(|| format!("read {}", path.display()))?;
-        Self::parse(macho::before_signature(&file)?)
+        Self::parse(executable::bundle_data(&file)?)
     }
 
     fn parse(data: &[u8]) -> Result<Self> {

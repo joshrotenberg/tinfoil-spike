@@ -4,11 +4,13 @@ mod pack;
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
-use tinfoil_native::{MacOsVersion, Plan};
+#[cfg(target_os = "macos")]
+use tinfoil_native::MacOsVersion;
+use tinfoil_native::Plan;
 use tinfoil_runtime::Bundle;
 
 #[derive(Parser)]
-#[command(about = "Bundle a BEAM application for Apple Silicon")]
+#[command(about = "Bundle a BEAM application for the current platform")]
 struct Cli {
     #[command(subcommand)]
     action: Action,
@@ -58,6 +60,7 @@ struct PackageOptions {
     /// Permit bundling libraries and recipe files under this directory. Repeatable.
     #[arg(long)]
     allow: Vec<PathBuf>,
+    #[cfg(target_os = "macos")]
     /// Reject a launcher or payload that cannot declare support for this macOS version.
     #[arg(long, value_name = "VERSION")]
     min_macos: Option<MacOsVersion>,
@@ -78,6 +81,7 @@ enum Native {
     /// Fail on unresolved libraries or remaining host paths.
     Verify {
         release: PathBuf,
+        #[cfg(target_os = "macos")]
         /// Require every image to declare a deployment target at or below this version.
         #[arg(long, value_name = "VERSION")]
         min_macos: Option<MacOsVersion>,
@@ -97,14 +101,21 @@ fn main() -> Result<()> {
                 plan.repair(&output, &allow)?;
                 println!("{}\nVerified {}", plan, output.display());
             }
-            Native::Verify { release, min_macos } => {
+            Native::Verify {
+                release,
+                #[cfg(target_os = "macos")]
+                min_macos,
+            } => {
                 let plan = Plan::inspect(&release)?;
                 plan.verify_clean()?;
-                let target = plan.deployment_target();
-                if let Some(requested) = min_macos {
-                    target.require_compatible(requested)?;
+                #[cfg(target_os = "macos")]
+                {
+                    let target = plan.deployment_target();
+                    if let Some(requested) = min_macos {
+                        target.require_compatible(requested)?;
+                    }
+                    println!("{target}");
                 }
-                println!("{target}");
                 println!("Verified {}", release.display());
             }
         },

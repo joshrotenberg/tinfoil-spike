@@ -433,6 +433,7 @@ name = "tinfoil-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "object",
  "sha2",
  "tar",
  "tempfile",

@@ -3,12 +3,16 @@ use std::{env, ffi::OsString, os::unix::process::CommandExt};
 use anyhow::Result;
 use tinfoil_runtime::Bundle;
 
-// Mark the stock host so the packer rejects unrelated Mach-O files.
+// Mark the stock host so the packer rejects unrelated executables.
 #[used]
-#[unsafe(link_section = "__TEXT,__tfhost_v2")]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__TEXT,__tfhost_v2"))]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".tinfoil.v2"))]
 static TINFOIL_LAUNCHER: u8 = 1;
 
 fn main() -> Result<()> {
+    // Keep the marker live when the ELF linker discards unused sections.
+    #[cfg(target_os = "linux")]
+    std::hint::black_box(&TINFOIL_LAUNCHER);
     let executable = env::current_exe()?;
     let mut command = Bundle::open(&executable)?.command()?;
     // Let one interrupt terminate the CLI without Erlang's interactive BREAK menu.

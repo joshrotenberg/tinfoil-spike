@@ -5,7 +5,7 @@ trap 'echo "Build test failed at line $LINENO" >&2' ERR
 cd "$(dirname "$0")/.."
 cargo build --workspace --release --locked
 tool="$PWD/target/release/tinfoil"
-work=$(mktemp -d /private/tmp/tinfoil-build.XXXXXXXX)
+work=$(mktemp -d /tmp/tinfoil-build.XXXXXXXX)
 trap 'rm -r "$work"' EXIT
 unset MIX_ENV MIX_TARGET MIX_BUILD_PATH MIX_BUILD_ROOT MIX_DEPS_PATH MIX_EXS TINFOIL_RUNTIME_PROBE
 mkdir -p "$work/home" "$work/OTP project/lib" "$work/CLI project/lib"
@@ -113,12 +113,12 @@ reject 'use --application' --entry otp:tool
 reject 'expected a module' --entry 'Tool.CLI.main([])'
 reject 'invalid OTP application name' --application 'bad-name'
 reject 'no OTP callback' --application tool
-sed -i '' 's/main_module: Tool.CLI/main_module: Tool.CLI, app: nil/' mix.exs
+sed -i.bak 's/main_module: Tool.CLI/main_module: Tool.CLI, app: nil/' mix.exs
 "$tool" build --no-deps-get
 [[ $(run ./dist/tool skip) == 'escript false skip' ]]
-sed -i '' 's/, escript: .*\]\]/]/' mix.exs
+sed -i.bak 's/, escript: .*\]\]/]/' mix.exs
 reject 'Multiple main/1'
-sed -i '' '/^defmodule Tool.Other/,$d' lib/tool.ex
+sed -i.bak '/^defmodule Tool.Other/,$d' lib/tool.ex
 "$tool" build --no-deps-get
 [[ $(run ./dist/tool inferred) == 'escript false inferred' ]]
 

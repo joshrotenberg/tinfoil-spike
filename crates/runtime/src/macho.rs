@@ -70,7 +70,7 @@ fn layout(buf: &[u8], reading: bool) -> Result<Layout> {
     })
 }
 
-pub(crate) fn before_signature(buf: &[u8]) -> Result<&[u8]> {
+pub(crate) fn bundle_data(buf: &[u8]) -> Result<&[u8]> {
     let end = layout(buf, true)?
         .signature
         .context("expected signed executable")?;

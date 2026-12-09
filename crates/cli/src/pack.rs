@@ -1,4 +1,4 @@
-//! Common release validation, native staging and signed executable publication.
+//! Common release validation, native staging and executable publication.
 use super::{
     PackageOptions,
     build::{Assembly, mix},
@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::Command;
+
 use tinfoil_native::Plan;
 use tinfoil_runtime::{Bundle, Launch};
 
@@ -61,8 +61,9 @@ fn add_files<W: std::io::Write>(tar: &mut tar::Builder<W>, root: &Path, dir: &Pa
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn codesign(path: &Path, args: &[&str]) -> Result<()> {
-    let status = Command::new("/usr/bin/codesign")
+    let status = std::process::Command::new("/usr/bin/codesign")
         .args(args)
         .arg(path)
         .status()?;
@@ -109,27 +110,33 @@ fn pack(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => return Err(err.into()),
     }
-    let launcher_minimum = tinfoil_native::check_launcher(&host)?;
     let plan = Plan::inspect(&root)?;
-    let target = plan
-        .deployment_target()
-        .with_launcher(&host, launcher_minimum);
-    if let Some(requested) = options.min_macos {
-        target.require_compatible(requested)?;
-    }
-    if matches!(source, Source::Project) && target.unknown_components().is_empty() {
-        if let Some(version) = target.minimum_macos() {
-            eprintln!("Minimum macOS: {version}");
+    #[cfg(target_os = "linux")]
+    tinfoil_native::check_launcher(&host)?;
+    #[cfg(target_os = "macos")]
+    {
+        let launcher_minimum = tinfoil_native::check_launcher(&host)?;
+        let target = plan
+            .deployment_target()
+            .with_launcher(&host, launcher_minimum);
+        if let Some(requested) = options.min_macos {
+            target.require_compatible(requested)?;
         }
-    } else {
-        eprintln!("{target}");
+        if matches!(source, Source::Project) && target.unknown_components().is_empty() {
+            if let Some(version) = target.minimum_macos() {
+                eprintln!("Minimum macOS: {version}");
+            }
+        } else {
+            eprintln!("{target}");
+        }
     }
     let stage = tempfile::tempdir_in(parent)?;
     let staged = stage.path().join("payload");
     let source = if plan.needs_repair() {
         match source {
+            #[cfg(target_os = "macos")]
             Source::Project => plan.repair_for_build(&staged, &options.allow)?,
-            Source::Existing => plan.repair(&staged, &options.allow)?,
+            _ => plan.repair(&staged, &options.allow)?,
         }
         &staged
     } else {
@@ -141,16 +148,20 @@ fn pack(
     add_files(&mut tar, source, source)?;
     let archive = tar.into_inner()?.finish()?;
 
-    // Only mutate the staged copy. Check both the signature and payload before publishing.
+    // Only mutate the staged copy. Verify the complete bundle before publication.
     let path = stage.path().join("launcher");
     fs::copy(&host, &path).with_context(|| format!("copy launcher {}", host.display()))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+    #[cfg(target_os = "macos")]
     codesign(&path, &["--remove-signature"])?;
     let mut bytes = fs::read(&path)?;
     tinfoil_runtime::attach(&mut bytes, name, &launch, &archive)?;
     fs::write(&path, bytes)?;
-    codesign(&path, &["-s", "-", "-i", name])?;
-    codesign(&path, &["--verify", "--strict"])?;
+    #[cfg(target_os = "macos")]
+    {
+        codesign(&path, &["-s", "-", "-i", name])?;
+        codesign(&path, &["--verify", "--strict"])?;
+    }
     Bundle::open(&path)?;
     fs::rename(&path, output)?;
     Ok(())

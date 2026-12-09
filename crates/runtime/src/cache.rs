@@ -6,10 +6,28 @@ use std::{env, fs, io};
 pub(crate) fn materialize(archive: &[u8], digest: &[u8; 32], name: &str) -> Result<PathBuf> {
     let cache = match env::var_os("TINFOIL_CACHE_DIR") {
         Some(path) => PathBuf::from(path),
+        #[cfg(target_os = "linux")]
+        None => linux_cache(
+            env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
+            env::var_os("HOME").map(PathBuf::from),
+        )?,
+        #[cfg(target_os = "macos")]
         None => PathBuf::from(env::var_os("HOME").context("set HOME or TINFOIL_CACHE_DIR")?)
             .join("Library/Caches/tinfoil-spike"),
     };
     install(&cache, archive, digest, name).with_context(|| format!("cache {}", cache.display()))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_cache(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Result<PathBuf> {
+    let base = xdg
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            home.filter(|path| path.is_absolute())
+                .map(|path| path.join(".cache"))
+        })
+        .context("set HOME, XDG_CACHE_HOME or TINFOIL_CACHE_DIR")?;
+    Ok(base.join("tinfoil-spike"))
 }
 
 fn install(cache: &Path, archive: &[u8], digest: &[u8; 32], name: &str) -> Result<PathBuf> {
@@ -108,6 +126,22 @@ fn unpack(bytes: &[u8], stage: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_cache_uses_only_absolute_xdg_paths() {
+        assert_eq!(
+            linux_cache(Some("/custom".into()), None).unwrap(),
+            Path::new("/custom/tinfoil-spike")
+        );
+        for xdg in [None, Some("".into()), Some("relative".into())] {
+            assert_eq!(
+                linux_cache(xdg, Some("/home/me".into())).unwrap(),
+                Path::new("/home/me/.cache/tinfoil-spike")
+            );
+        }
+        assert!(linux_cache(None, None).is_err());
+    }
 
     fn payload(kind: tar::EntryType) -> Vec<u8> {
         let mut tar = tar::Builder::new(Vec::new());

@@ -2,6 +2,7 @@
 set -euo pipefail
 trap 'echo "Smoke test failed at line $LINENO" >&2' ERR
 cd "$(dirname "$0")/.."
+platform=$(uname -s)
 work=$(mktemp -d /tmp/tinfoil-smoke.XXXXXXXX)
 trap 'rm -r "$work"' EXIT
 cargo test --workspace --locked
@@ -67,7 +68,7 @@ run() {
 }
 
 for file in demo updated; do
-  codesign --verify --strict "$file"
+  if [[ $platform == Darwin ]]; then codesign --verify --strict "$file"; fi
   "$tool" inspect "$file" > "$file.info"
   grep -qx 'release=demo' "$file.info"
   grep -qx 'entry=Demo.CLI' "$file.info"
@@ -78,12 +79,21 @@ digest=$(sed -n 's/^sha256=//p' demo.info)
 root="$cache/$digest"
 updated=$(sed -n 's/^sha256=//p' updated.info)
 [[ -n "$updated" && "$updated" != "$digest" ]]
-cp demo resigned
-codesign -f -s - -i tinfoil.resigned resigned
-codesign --verify --strict resigned
-"$tool" inspect resigned | cmp - demo.info
-env -i HOME="$(pwd -P)/home" PATH="$PATH" ./resigned info > default.out
-grep -Fxq "root=$(pwd -P)/home/Library/Caches/tinfoil-spike/$digest" default.out
+if [[ $platform == Darwin ]]; then
+  cp demo resigned
+  codesign -f -s - -i tinfoil.resigned resigned
+  codesign --verify --strict resigned
+  "$tool" inspect resigned | cmp - demo.info
+  env -i HOME="$(pwd -P)/home" PATH="$PATH" ./resigned info > default.out
+  grep -Fxq "root=$(pwd -P)/home/Library/Caches/tinfoil-spike/$digest" default.out
+  inode_of() { stat -f %i "$1"; }
+else
+  env -i HOME="$PWD/home" PATH="$PATH" ./demo info > default.out
+  grep -Fxq "root=$PWD/home/.cache/tinfoil-spike/$digest" default.out
+  env -i HOME="$PWD/home" XDG_CACHE_HOME="$PWD/xdg" PATH="$PATH" ./demo info > xdg.out
+  grep -Fxq "root=$PWD/xdg/tinfoil-spike/$digest" xdg.out
+  inode_of() { stat -c %i "$1"; }
+fi
 
 # Concurrent cold launches must converge on a single complete extraction.
 [[ ! -e "$cache" ]]
@@ -94,7 +104,7 @@ wait "$second"
 cmp first.out second.out
 grep -Fxq "root=$root" first.out
 grep -Eq '^otp=[0-9]+$' first.out
-inode=$(stat -f %i "$root/bin/demo")
+inode=$(inode_of "$root/bin/demo")
 
 run ./demo echo --transport stdio 'two words' '' --flag > argv.out
 printf 'arg=%s\n' --transport stdio 'two words' '' --flag | cmp - argv.out
@@ -102,12 +112,12 @@ printf 'arg=%s\n' --transport stdio 'two words' '' --flag | cmp - argv.out
 status=0
 run ./demo exit 23 || status=$?
 [[ $status == 23 ]]
-[[ $(stat -f %i "$root/bin/demo") == "$inode" ]]
+[[ $(inode_of "$root/bin/demo") == "$inode" ]]
 run ./updated info > updated.out
 grep -Fxq "root=$cache/$updated" updated.out
 [[ -f "$cache/$updated/probe" && ! -e "$root/probe" ]]
 
-# Damage a copy of the compressed release. Never execute the modified Mach-O.
+# Damage a copy of the compressed release. Never execute the modified executable.
 perl -0777 -pe 'my $i = rindex($_, "TFOIL001"); die "missing footer" if $i < 64;
   substr($_, $i - 64, 1) ^= "\x01"' demo > damaged
 if "$tool" inspect damaged >/dev/null 2>&1; then
