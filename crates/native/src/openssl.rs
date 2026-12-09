@@ -26,6 +26,22 @@ pub(super) fn is_libcrypto(path: &Path) -> bool {
     )
 }
 
+pub(super) fn is_otp_crypto(path: &Path) -> bool {
+    let Ok(app) = path.strip_prefix("lib") else {
+        return false;
+    };
+    let Some(name) = app.iter().next().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let Some(version) = name.strip_prefix("crypto-") else {
+        return false;
+    };
+    version
+        .split('.')
+        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        && app == Path::new(name).join("priv/lib/crypto.so")
+}
+
 fn env_script(root: &Path) -> Result<PathBuf> {
     let releases = root.join("releases");
     let data = fs::read_to_string(releases.join("start_erl.data"))
@@ -44,6 +60,29 @@ fn env_script(root: &Path) -> Result<PathBuf> {
 }
 
 impl Recipe {
+    // All three paths were canonicalized at discovery. Compare against literal names
+    // inside one active keg, so a symlink to another file cannot expand permission.
+    pub fn homebrew_files<'a>(
+        &'a self,
+        library: &'a Path,
+        homebrew: &Path,
+    ) -> Option<[&'a Path; 3]> {
+        let formula = match library.file_name()?.to_str()? {
+            "libcrypto.3.dylib" => "openssl@3",
+            "libcrypto.4.dylib" => "openssl@4",
+            _ => return None,
+        };
+        let keg = homebrew.join("opt").join(formula).canonicalize().ok()?;
+        if keg.parent()? != homebrew.join("Cellar").join(formula)
+            || library != keg.join("lib").join(library.file_name()?)
+            || self.provider != keg.join("lib/ossl-modules").join(PROVIDER)
+            || self.license != keg.join("LICENSE.txt")
+        {
+            return None;
+        }
+        Some([library, &self.provider, &self.license])
+    }
+
     pub fn discover(library: &Path, root: &Path) -> Result<Self> {
         let dir = library.parent().context("no OpenSSL lib directory")?;
         let prefix = dir.parent().context("no OpenSSL prefix")?;

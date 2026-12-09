@@ -273,3 +273,79 @@ fn refuses_unapproved_copies_without_creating_output() -> Result<()> {
     assert!(!output.exists());
     Ok(())
 }
+
+#[test]
+fn build_only_recognizes_the_three_active_keg_files_used_by_otp() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let tmp = tempdir()?;
+    let homebrew = tmp.path().canonicalize()?.join("opt/homebrew");
+    let keg = homebrew.join("Cellar/openssl@4/4.1.0");
+    let opt = homebrew.join("opt/openssl@4");
+    fs::create_dir_all(opt.parent().unwrap())?;
+    let library = keg.join("lib/libcrypto.4.dylib");
+    let provider = keg.join("lib/ossl-modules/legacy.dylib");
+    let license = keg.join("LICENSE.txt");
+    let extra = keg.join("lib/libunrelated.dylib");
+    write_image(&library, &[], &[])?;
+    write_image(&provider, &[library.to_str().unwrap()], &[])?;
+    fs::write(&license, "test")?;
+    symlink(&keg, &opt)?;
+
+    let release = tmp.path().join("release");
+    let output = tmp.path().join("repaired");
+    fs::create_dir_all(release.join("releases/1.0"))?;
+    fs::write(release.join("releases/start_erl.data"), "17 1.0")?;
+    fs::write(release.join("releases/1.0/env.sh"), "")?;
+    let otp = release.join("lib/crypto-5.10.1/priv/lib/crypto.so");
+    write_image(
+        &otp,
+        &[opt.join("lib/libcrypto.4.dylib").to_str().unwrap()],
+        &[],
+    )?;
+    let plan = Plan::inspect(&release)?;
+    // A project-owned replica of a keg never qualifies under the production policy.
+    for result in [
+        plan.repair(&output, &[]),
+        plan.repair_for_build(&output, &[]),
+    ] {
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("outside allowed roots")
+        );
+    }
+    let files = plan.build_openssl_files(&homebrew).unwrap();
+    assert_eq!(
+        files,
+        [library.as_path(), provider.as_path(), license.as_path()]
+    );
+    // An unrelated library in that same keg still needs explicit permission.
+    write_image(&extra, &[], &[])?;
+    write_image(&release.join("bin/other"), &[extra.to_str().unwrap()], &[])?;
+    let plan = Plan::inspect(&release)?;
+    let error = plan
+        .repair_with_files(&output, &[], plan.build_openssl_files(&homebrew))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("libunrelated.dylib"), "{error}");
+    assert!(!output.exists());
+
+    // The opt link may not point outside the approved formula's Cellar.
+    let fake = tmp.path().join("unrelated-keg");
+    fs::create_dir(&fake)?;
+    fs::remove_file(&opt)?;
+    symlink(&fake, &opt)?;
+    assert!(plan.build_openssl_files(&homebrew).is_none());
+    fs::remove_file(&opt)?;
+    symlink(&keg, &opt)?;
+
+    // A non-OTP importer with a matching filename cannot trigger the exception.
+    fs::rename(&otp, release.join("bin/crypto.so"))?;
+    assert!(
+        Plan::inspect(&release)?
+            .build_openssl_files(&homebrew)
+            .is_none()
+    );
+    Ok(())
+}

@@ -8,14 +8,14 @@ Pivot Tinfoil to a Rust CLI. Keep the existing Hex package and its releases avai
 
 A developer with a working Elixir project installs Tinfoil, runs one command, and gets a file they can copy to another compatible machine. The recipient runs it without installing Erlang, Elixir, Tinfoil, or Rust. First use may unpack files into a private cache. Each platform needs its own executable, and the application may still require system libraries.
 
-The proposed default workflow for a CLI is
+From a Mix project root the default workflow is
 
 ```sh
-tinfoil build --entry MyApp.CLI -o dist/myapp
+tinfoil build
 ./dist/myapp --help
 ```
 
-Mix remains responsible for compiling Elixir, resolving the release and assembling its runtime. Tinfoil takes responsibility for turning that release into an executable, then distributing it. The stock path should require no Tinfoil dependency or Rust toolchain on the developer's machine. Use the release name as the default OTP application, with an explicit override when needed. A CLI can supply an Elixir module that implements `main/1`.
+Mix remains responsible for compiling Elixir, resolving the release and assembling its runtime. Tinfoil takes responsibility for turning that release into an executable, then distributing it. The stock path should require no Tinfoil dependency or Rust toolchain on the developer's machine. The Mix adapter distinguishes the release name, the OTP application and the CLI module. These can all differ.
 
 **Defer custom Rust launchers.** The [original experiment](https://github.com/joshrotenberg/tinfoil-spike/tree/db133f798fae40f9880cadbf5e985a822e3a84b3/examples/custom) demonstrated a native command that skipped extraction and a handoff to Elixir. Revisit this when a real application needs to run code before the BEAM starts. Until then, keep one launcher, one signing path and a private runtime interface. Elixir owns argument parsing, transport selection and installer behavior.
 
@@ -33,11 +33,21 @@ Use the standalone spike to evaluate the implementation without changing the liv
 
 **Migration gate.** Run a parallel, unpublished release of a real consumer such as `hexpm-mcp`. Compare executable behavior (especially `--transport stdio`), target names, release assets, checksums, attestations, installer behavior and upgrade paths against its current Tinfoil configuration. Exercise its existing release-please trigger and release attachment behavior. Switch defaults only after the maintainer can install, update and roll back that release. Then decide whether to freeze the Mix integration or keep it as a thin adapter. Keep the main project open through the transition.
 
+## Build adapters and launch protocols
+
+The [build command](crates/cli/src/build/mod.rs) detects project manifests and runs a built-in adapter. Its inputs are the project root, an empty staging directory, release and entry overrides, and the dependency-fetch choice. Its result is a freshly assembled release directory and a launch protocol with validated entry data. The [shared packer](crates/cli/src/pack.rs) owns native inspection, repair, archiving, signing and atomic publication.
+
+The [Mix adapter](crates/cli/src/build/mix.rs) embeds a [Mix task](crates/cli/src/build/assemble.exs) in the CLI. It sets the production environment and invokes the task through Elixir. It does not use `mix run`, which can evaluate runtime-only configuration even when startup is disabled. Mix resolves project settings and assembles the selected release under a temporary path. The task reads release metadata and checks compiled BEAM exports without loading candidate modules. It writes the selected release name and entry to a private file, keeping compiler output separate. A failed build cannot fall back to an existing release in `_build`.
+
+Automatic startup prefers Elixir escript configuration, then a unique OTP callback, then a unique project module exporting `main/1`. An umbrella only contributes children present in the selected release. Ambiguity requires an explicit selection. [Integration tests](scripts/build.sh) exercise these choices, runtime-only configuration, argument forwarding, custom release names and failed rebuilds.
+
+The [runtime](crates/runtime/src/lib.rs) dispatches a validated launch protocol. Today the only protocol is [`mix-eval`](crates/runtime/src/mix.rs). A future Erlang or Gleam adapter can reuse packaging when it produces a compatible ERTS release. If its startup convention differs, it must also implement and test a launch protocol. Project-supplied shell snippets and arbitrary eval expressions are outside this interface. Other BEAM languages remain untested.
+
 ## Stock launcher
 
 The packer locates `tinfoil-launcher` next to itself. A versioned Mach-O section distinguishes the launcher from an unrelated program. The launcher passes through arguments and standard streams, sets `TINFOIL_BIN_PATH` to the outer executable and uses Unix `exec` for handoff. Erlang gets `+B` to disable the interactive BREAK menu.
 
-The current tool consumes an existing release. The proposed `build` command will eventually orchestrate Mix and use the same packer.
+Use `pack` when an existing build pipeline already produces a release. These commands bypass project discovery.
 
 ```sh
 tinfoil pack _build/prod/rel/my_app -o dist/my_app
@@ -46,7 +56,7 @@ tinfoil pack _build/prod/rel/demo --entry Demo.CLI -o dist/demo
 tinfoil inspect dist/demo
 ```
 
-Default startup uses the release name as the OTP application. `--application` overrides it. This mode starts the application and its dependencies through `Application.ensure_all_started/2` and then sleeps until the app terminates the VM. `--entry` instead invokes `main(System.argv())` on the named Elixir module and returns when the function exits. Both use `eval` so user arguments remain separate OS arguments. The tested Mix `start` script dropped trailing arguments. Applications that depend on full release boot ordering still need a separate service mode.
+For `pack`, default startup uses the release name as the OTP application. `--application` overrides it. This mode starts the application and its dependencies through `Application.ensure_all_started/2` and then sleeps until the app terminates the VM. `--entry` instead invokes `main(System.argv())` on the named Elixir module and returns when the function exits. Both use `eval` so user arguments remain separate OS arguments. The tested Mix `start` script dropped trailing arguments. Applications that depend on full release boot ordering still need a separate service mode.
 
 ### Packaging and execution
 
@@ -60,11 +70,11 @@ The experimental wire format is specific to thin arm64 Mach-O executables. The p
 
 ```text
 launcher | padding | body | SHA-256(body) | u64le(body length) | TFOIL001 | signature
-body = UTF-8 release name + LF + UTF-8 entry + LF + tar.zst bytes
-entry = module name (main/1) or otp:application_name (foreground application)
+body = UTF-8 release name + LF + mix-eval:entry + LF + tar.zst bytes
+entry = Module | otp:app | escript:app:Module
 ```
 
-The digest covers the release and launch metadata. It excludes the launcher, so a new signature can reuse the same extracted tree. A checksum detects corruption. It provides no publisher identity. The spike trusts the local packager, launcher and cache owner, reads the bundle into memory, and does not rehash every extracted file on warm launch. A release may include a cookie or compiled configuration. Treat embedded files as public and supply secrets at runtime.
+The inspector accepts earlier untagged Mix entries. New packages require a matching launcher that understands protocol tags. The digest covers the release and launch metadata. It excludes the launcher, so a new signature can reuse the same extracted tree. A checksum detects corruption. It provides no publisher identity. The spike trusts the local packager, launcher and cache owner, reads the bundle into memory, and does not rehash every extracted file on warm launch. A release may include a cookie or compiled configuration. Treat embedded files as public and supply secrets at runtime.
 
 ### Acceptance criteria
 
@@ -106,9 +116,9 @@ This establishes a working local stdio server on one development Mac. A clean Ma
 ### Packaging rules
 
 1. Inspect regular files by magic and read arm64 load commands without executing input. Distinguish `LC_ID_DYLIB` from imports. Leave absolute system imports under `/usr/lib/` and `/System/Library/` alone. Follow other imports recursively, resolving absolute paths, `@loader_path` and unambiguous `@rpath` references against the importer's own run paths.
-2. Preserve the release layout. Place external libraries in `native/` by canonical basename. Reject collisions, missing libraries, and sources outside explicit `--allow` roots before copying. The launcher cannot rely on extracted files for its own load-time imports.
+2. Preserve the release layout. Place external libraries in `native/` by canonical basename. Reject collisions and missing libraries. Require explicit `--allow` roots except for the narrow OTP build rule below. The launcher cannot rely on extracted files for its own load-time imports.
 3. Apply edits only to a staged copy. Convert non-system imports to direct `@loader_path` references, normalize absolute IDs, remove run paths, ad hoc sign edited images and verify their signatures. Rescan the tree before publishing the repaired directory or archiving it.
-4. For the supported Homebrew layout, require a matching legacy provider beside libcrypto and a license at the installation prefix. Include a minimal default configuration. Set `OPENSSL_MODULES` and default `OPENSSL_CONF` in the staged release's `env.sh`. These variables also reach child processes. The recipe recognizes versioned 3 and 4 libraries. Only OpenSSL 4 was exercised.
+4. For the supported Homebrew layout, require a matching legacy provider beside libcrypto and a license at the installation prefix. Include a minimal default configuration. Set `OPENSSL_MODULES` and default `OPENSSL_CONF` in the staged release's `env.sh`. These variables also reach child processes. For project builds only, the OTP crypto NIF can bring in exactly the versioned library, matching provider and license from the active `/opt/homebrew/opt/openssl@N` keg. The packer verifies the canonical paths against Homebrew’s Cellar. This exception never applies to a whole directory. The recipe recognizes versioned 3 and 4 libraries. Only OpenSSL 4 was exercised.
 
 ### Limits
 
@@ -125,7 +135,7 @@ On the development Mac, the launcher alone declared 11.0. The hexpm-mcp payload 
 ## Work after the spike
 
 1. **Verify portability.** Repeat the hexpm-mcp live test on a clean Mac without Homebrew. Exercise target-specific shared libraries, runtime configuration and NIFs on that machine. Validate signed downloads under quarantine before promising macOS distribution.
-2. **Make the default path convenient.** Ship the packer with a matching prebuilt launcher. Add `build`, release selection and optional project configuration. Keep `pack` as the low-level entry for existing CI pipelines. Define compatibility checks, bounded extraction, cache ownership, cleanup and a signing policy before using untrusted artifacts.
+2. **Make the default path convenient.** Ship the packer with a matching prebuilt launcher. Consider optional project configuration once common overrides are known. Keep `pack` as the low-level entry for existing CI pipelines. Define compatibility checks, bounded extraction, cache ownership, cleanup and a signing policy before using untrusted artifacts.
 3. **Add targets one at a time.** Build on matching native CI runners, beginning with Linux x86-64. Verify the ERTS, ABI and native libraries on each target. Treat Windows process behavior, PE signing, ELF packaging and macOS notarization as separate engineering tasks. Defer hosted ERTS downloads and cross-compilation.
 4. **Move distribution behind the CLI.** Reuse Tinfoil's existing workflow and installer behavior as the acceptance suite. Keep packaging local by default and require an explicit publishing action. Apply the migration gate above.
 

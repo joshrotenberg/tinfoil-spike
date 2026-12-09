@@ -18,6 +18,7 @@ trap 'exit 143' TERM
 mkdir -p dist "$work/run/home"
 cargo build --workspace --release --locked
 tool="$PWD/target/release/tinfoil"
+out="$PWD/dist"
 min_macos=${TINFOIL_MIN_MACOS:-$(sw_vers -productVersion)}
 export MIX_ENV=prod
 unset MIX_BUILD_PATH MIX_DEPS_PATH EXQLITE_USE_SYSTEM EXQLITE_SYSTEM_CFLAGS EXQLITE_SYSTEM_LDFLAGS
@@ -53,7 +54,7 @@ if "$tool" pack "$sql" --entry ExqliteDemo.CLI --min-macos 10.15 -o "$work/too-o
 fi
 grep -Fq 'exceeds requested macOS 10.15' "$work/version-error"
 [[ ! -e "$work/too-old" ]]
-"$tool" pack "$sql" --entry ExqliteDemo.CLI --min-macos "$min_macos" -o dist/exqlite_demo
+(cd examples/exqlite && "$tool" build --no-deps-get --min-macos "$min_macos" -o "$out/exqlite_demo")
 run_bundle exqlite_demo 'exqlite rows=2 sum=42'
 
 TINFOIL_FIXTURE_LIBS="$libs" examples/rustler/build.sh
@@ -64,7 +65,8 @@ grep '^copy .*libtinfoil_' "$work/rust-plan"
 grep -F "rewrite $libs/libtinfoil_bridge.dylib -> @loader_path/" "$work/rust-plan"
 grep -F 'rewrite @rpath/libtinfoil_leaf.dylib -> @loader_path/libtinfoil_leaf.dylib' "$work/rust-plan"
 grep -Fx "  remove rpath $libs" "$work/rust-plan"
-"$tool" pack "$rust" --entry RustlerDemo.CLI --allow "$libs" --min-macos "$min_macos" -o dist/rustler_demo
+(cd examples/rustler && TINFOIL_FIXTURE_LIBS="$libs" "$tool" build --no-deps-get --allow "$libs" \
+    --min-macos "$min_macos" -o "$out/rustler_demo")
 "$tool" native inspect "$rust" > "$work/rust-plan-after"
 cmp "$work/rust-plan" "$work/rust-plan-after"
 # The input release must still require both originals. The bundle must need neither.

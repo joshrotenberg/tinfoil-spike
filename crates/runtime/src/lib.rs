@@ -1,6 +1,7 @@
 //! Internal bundle format and extraction shared by the packer and its launcher.
 mod cache;
 mod macho;
+pub mod mix;
 
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
@@ -9,32 +10,56 @@ use std::{fs, path::Path, process::Command};
 const MAGIC: &[u8; 8] = b"TFOIL001";
 const TRAILER: usize = 32 + 8 + MAGIC.len();
 
-fn valid_app(name: &str) -> bool {
+pub fn valid_app(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_lowercase())
         && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
-fn validate(name: &str, entry: &str) -> Result<()> {
-    ensure!(valid_app(name), "invalid release name");
-    if let Some(app) = entry.strip_prefix("otp:") {
-        ensure!(valid_app(app), "invalid OTP application name");
-        return Ok(());
+/// Adapters select a known launch protocol. Bundle metadata can never supply
+/// an executable path, shell command, or arbitrary eval expression.
+pub enum Launch {
+    MixEval(String),
+}
+
+impl Launch {
+    pub fn protocol(&self) -> &'static str {
+        match self {
+            Self::MixEval(_) => "mix-eval",
+        }
     }
-    ensure!(
-        entry
-            .split('.')
-            .all(|part| part.starts_with(|c: char| c.is_ascii_uppercase())
-                && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')),
-        "expected a module such as Demo.CLI"
-    );
-    Ok(())
+
+    pub fn entry(&self) -> &str {
+        match self {
+            Self::MixEval(entry) => entry,
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        match self {
+            Self::MixEval(entry) => mix::validate_entry(entry),
+        }
+    }
+
+    fn decode(field: &str) -> Result<Self> {
+        // The first spike stored untagged module names and otp:APP.
+        let launch = Self::MixEval(field.strip_prefix("mix-eval:").unwrap_or(field).into());
+        launch.validate()?;
+        Ok(launch)
+    }
+
+    fn command(&self, root: &Path, name: &str) -> Result<Command> {
+        match self {
+            Self::MixEval(entry) => mix::command(root, name, entry),
+        }
+    }
 }
 
 /// Pack an already unsigned copy of a launcher. The caller signs the result.
-pub fn attach(host: &mut Vec<u8>, name: &str, entry: &str, archive: &[u8]) -> Result<()> {
-    validate(name, entry)?;
+pub fn attach(host: &mut Vec<u8>, name: &str, launch: &Launch, archive: &[u8]) -> Result<()> {
+    ensure!(valid_app(name), "invalid release name");
+    launch.validate()?;
     ensure!(!host.ends_with(MAGIC), "launcher already bundled");
-    let mut payload = format!("{name}\n{entry}\n").into_bytes();
+    let mut payload = format!("{name}\n{}:{}\n", launch.protocol(), launch.entry()).into_bytes();
     payload.extend_from_slice(archive);
     let len = payload.len() as u64;
     payload.extend_from_slice(&Sha256::digest(&payload));
@@ -45,7 +70,7 @@ pub fn attach(host: &mut Vec<u8>, name: &str, entry: &str, archive: &[u8]) -> Re
 
 pub struct Bundle {
     name: String,
-    entry: String,
+    launch: Launch,
     digest: [u8; 32],
     archive: Vec<u8>,
 }
@@ -74,10 +99,11 @@ impl Bundle {
         let name = str::from_utf8(fields.next().context("missing name")?)?;
         let entry = str::from_utf8(fields.next().context("missing entry")?)?;
         let archive = fields.next().context("missing archive")?.to_vec();
-        validate(name, entry)?;
+        ensure!(valid_app(name), "invalid release name");
+        let launch = Launch::decode(entry)?;
         Ok(Self {
             name: name.into(),
-            entry: entry.into(),
+            launch,
             digest,
             archive,
         })
@@ -88,7 +114,11 @@ impl Bundle {
     }
 
     pub fn entry(&self) -> &str {
-        &self.entry
+        self.launch.entry()
+    }
+
+    pub fn protocol(&self) -> &'static str {
+        self.launch.protocol()
     }
 
     pub fn digest(&self) -> &[u8; 32] {
@@ -102,19 +132,7 @@ impl Bundle {
     /// Prepare the release, leaving argv, I/O and process ownership to the caller.
     pub fn command(&self) -> Result<Command> {
         let root = cache::materialize(&self.archive, &self.digest, &self.name)?;
-        let mut cmd = Command::new(root.join("bin").join(&self.name));
-        // The Mix release script puts user arguments after -- for eval. "start"
-        // discards them. This foreground mode is for apps that own VM shutdown.
-        let expression = match self.entry.strip_prefix("otp:") {
-            Some(app) => format!(
-                "{{:ok, _}} = Application.ensure_all_started(:{app}, :permanent)\nProcess.sleep(:infinity)"
-            ),
-            None => format!("{}.main(System.argv())", self.entry),
-        };
-        cmd.env("RELEASE_DISTRIBUTION", "none")
-            .arg("eval")
-            .arg(expression);
-        Ok(cmd)
+        self.launch.command(&root, &self.name)
     }
 }
 
@@ -124,13 +142,18 @@ mod tests {
 
     #[test]
     fn metadata_is_never_arbitrary_elixir_or_a_path() {
-        assert!(validate("demo", "Demo.CLI").is_ok());
-        assert!(validate("demo", "otp:hexpm_mcp").is_ok());
-        assert!(validate("demo", "otp:").is_err());
-        assert!(validate("demo", "otp:bad)\nIO.inspect(1)").is_err());
-        assert!(validate("../demo", "Demo.CLI").is_err());
-        assert!(validate("demo", "Foo.bar()").is_err());
-        assert!(validate("demo", "Bad\nName").is_err());
+        assert!(Launch::decode("Demo.CLI").is_ok());
+        assert!(Launch::decode("otp:hexpm_mcp").is_ok());
+        assert!(Launch::decode("otp:").is_err());
+        assert!(Launch::decode("otp:bad)\nIO.inspect(1)").is_err());
+        assert!(!valid_app("../demo"));
+        assert_eq!(
+            Launch::decode("mix-eval:Demo.CLI").unwrap().entry(),
+            "Demo.CLI"
+        );
+        assert!(Launch::decode("shell:rm").is_err());
+        assert!(Launch::decode("Foo.bar()").is_err());
+        assert!(Launch::decode("Bad\nName").is_err());
     }
 
     #[test]

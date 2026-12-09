@@ -33,6 +33,8 @@ jobs:
           grep -F '/lib/libcrypto.4.dylib ' "$RUNNER_TEMP/crypto.txt"
       - name: Test the packer, stock launcher and native inspector
         run: ./scripts/smoke.sh
+      - name: Build from fresh Mix project roots
+        run: ./scripts/build.sh
       - name: Bundle hexpm-mcp with Homebrew OpenSSL
         run: |
           repo="$RUNNER_TEMP/hexpm-mcp"

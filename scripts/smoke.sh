@@ -36,7 +36,7 @@ if "$work/tinfoil" pack "$release" --entry Demo.CLI -o "$work/bad" 2>"$work/erro
   echo 'packer accepted itself as a launcher' >&2
   exit 1
 fi
-grep -q 'expected a v1 host' "$work/error"
+grep -q 'expected a matching tinfoil-launcher build' "$work/error"
 [[ ! -e "$work/bad" ]]
 # Check rejection of links in a throwaway copy, then change the same release in place.
 cp -R "$release" "$work/demo"

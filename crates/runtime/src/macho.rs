@@ -12,7 +12,7 @@ fn word(buf: &[u8], at: usize) -> Result<u32> {
     Ok(u32::from_le_bytes(bytes.try_into()?))
 }
 
-fn layout(buf: &[u8]) -> Result<Layout> {
+fn layout(buf: &[u8], reading: bool) -> Result<Layout> {
     ensure!(
         word(buf, 0)? == 0xfeed_facf && word(buf, 4)? == 0x0100_000c && word(buf, 12)? == 2,
         "expected a thin macOS arm64 executable"
@@ -35,11 +35,10 @@ fn layout(buf: &[u8]) -> Result<Layout> {
                 // segment_command_64 followed by nsects section_64 records.
                 let count = word(cmd, 64)? as usize;
                 ensure!(size == 72 + 80 * count, "invalid __TEXT sections");
-                is_launcher |= cmd[72..]
-                    .as_chunks::<80>()
-                    .0
-                    .iter()
-                    .any(|section| section.starts_with(b"__tfhost_v1\0"));
+                is_launcher |= cmd[72..].as_chunks::<80>().0.iter().any(|section| {
+                    section.starts_with(b"__tfhost_v2\0")
+                        || (reading && section.starts_with(b"__tfhost_v1\0"))
+                });
             }
             0x19 if cmd.get(8..19) == Some(b"__LINKEDIT\0") => {
                 ensure!(size >= 72, "truncated __LINKEDIT");
@@ -58,10 +57,7 @@ fn layout(buf: &[u8]) -> Result<Layout> {
         pos += size;
     }
     ensure!(pos == commands_end, "inconsistent load command table");
-    ensure!(
-        is_launcher,
-        "expected a v1 host from the matching tinfoil-launcher build"
-    );
+    ensure!(is_launcher, "expected a matching tinfoil-launcher build");
     let linkedit = linkedit.context("missing __LINKEDIT")?;
     let read64 = |i| u64::from_le_bytes(buf[linkedit + i..linkedit + i + 8].try_into().unwrap());
     ensure!(
@@ -75,7 +71,7 @@ fn layout(buf: &[u8]) -> Result<Layout> {
 }
 
 pub(crate) fn before_signature(buf: &[u8]) -> Result<&[u8]> {
-    let end = layout(buf)?
+    let end = layout(buf, true)?
         .signature
         .context("expected signed executable")?;
     Ok(&buf[..end])
@@ -85,7 +81,7 @@ pub(crate) fn append(host: &mut Vec<u8>, payload: &[u8]) -> Result<()> {
     let Layout {
         linkedit: pos,
         signature,
-    } = layout(host)?;
+    } = layout(host, false)?;
     ensure!(
         signature.is_none(),
         "remove the old signature before bundling"

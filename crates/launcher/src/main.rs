@@ -5,7 +5,7 @@ use tinfoil_runtime::Bundle;
 
 // Mark the stock host so the packer rejects unrelated Mach-O files.
 #[used]
-#[unsafe(link_section = "__TEXT,__tfhost_v1")]
+#[unsafe(link_section = "__TEXT,__tfhost_v2")]
 static TINFOIL_LAUNCHER: u8 = 1;
 
 fn main() -> Result<()> {

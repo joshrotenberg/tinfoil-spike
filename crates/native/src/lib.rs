@@ -42,6 +42,7 @@ pub struct Plan {
     images: Vec<ImagePlan>,
     copies: BTreeMap<PathBuf, PathBuf>,
     crypto: Option<openssl::Recipe>,
+    otp_libcrypto: Option<PathBuf>,
     deployment: DeploymentTarget,
 }
 
@@ -124,6 +125,7 @@ impl Plan {
             images: vec![],
             copies: BTreeMap::new(),
             crypto: None,
+            otp_libcrypto: None,
             deployment: DeploymentTarget::default(),
         };
         let mut queue = VecDeque::new();
@@ -215,6 +217,15 @@ impl Plan {
                 }
                 let library = resolve(&file, &import, &image.rpaths)
                     .with_context(|| format!("{} needs {import}", file.display()))?;
+                if !external && openssl::is_otp_crypto(&dest) && openssl::is_libcrypto(&library) {
+                    ensure!(
+                        plan.otp_libcrypto
+                            .as_ref()
+                            .is_none_or(|old| old == &library),
+                        "multiple conflicting OTP libcrypto dependencies"
+                    );
+                    plan.otp_libcrypto = Some(library.clone());
+                }
                 let target = destination(&root, &library)?;
                 edits.imports.push((import, loader_ref(&dest, &target)?));
                 needed.push(library);
@@ -270,6 +281,28 @@ impl Plan {
 
     /// Build an independent directory. Never update an input tree or an existing output.
     pub fn repair(&self, output: &Path, allow: &[PathBuf]) -> Result<()> {
+        self.repair_with_files(output, allow, None)
+    }
+
+    /// For a local Mix build only, recognize OTP's installed Homebrew OpenSSL files.
+    /// A preassembled release passed to pack or native repair still needs explicit roots.
+    pub fn repair_for_build(&self, output: &Path, allow: &[PathBuf]) -> Result<()> {
+        let files = self.build_openssl_files(Path::new("/opt/homebrew"));
+        self.repair_with_files(output, allow, files)
+    }
+
+    fn build_openssl_files(&self, homebrew: &Path) -> Option<[&Path; 3]> {
+        self.crypto
+            .as_ref()?
+            .homebrew_files(self.otp_libcrypto.as_deref()?, homebrew)
+    }
+
+    fn repair_with_files(
+        &self,
+        output: &Path,
+        allow: &[PathBuf],
+        files: Option<[&Path; 3]>,
+    ) -> Result<()> {
         let parent = output
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -298,16 +331,24 @@ impl Plan {
                 Ok(canonical)
             })
             .collect::<Result<Vec<_>>>()?;
+        let mut automatic = false;
         for source in self
             .copies
             .values()
             .chain(self.crypto.iter().map(|c| &c.license))
         {
+            if allowed.iter().any(|p| source.starts_with(p)) {
+                continue;
+            }
             ensure!(
-                allowed.iter().any(|p| source.starts_with(p)),
+                files.is_some_and(|paths| paths.contains(&source.as_path())),
                 "external file {} is outside allowed roots; review native inspect and pass --allow <directory>",
                 source.display()
             );
+            automatic = true;
+        }
+        if automatic {
+            eprintln!("Bundling OTP's Homebrew libcrypto, legacy provider and license");
         }
         let stage = tempfile::tempdir_in(parent)?;
         let tree = stage.path();

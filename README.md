@@ -1,27 +1,50 @@
 # Tinfoil bundling spike
 
-Tinfoil turns an ERTS-inclusive Mix release into a single executable for Apple Silicon. The executable unpacks into a private cache on first use. Every bundle uses the same [stock launcher](crates/launcher/src/main.rs). Application behavior stays in Elixir. [Read the design and limits](SPEC.md).
+Tinfoil builds a single runnable executable from a BEAM project. The first supported toolchain is **Elixir with Mix on Apple Silicon**. The executable includes ERTS and unpacks into a private cache on first use. [Design and limits](SPEC.md)
 
 ## Quick start
 
-Use a Mac with Rust (edition 2024), Xcode command line tools, Elixir 1.20 and OTP 29. From the repository root, build the packer and launcher once, then package the demo.
+Run this in the directory containing your application's `mix.exs`.
+
+```sh
+tinfoil build
+./dist/my_app
+```
+
+Replace `my_app` with the release name printed by the command. Only that executable needs to be copied to a compatible Mac.
+
+To try the spike from source, use Rust (edition 2024), Xcode command line tools, Elixir 1.20 and OTP 29. Build the tool once from this repository and keep the stock launcher beside it.
 
 ```sh
 cargo build --release --locked --workspace
-(cd examples/demo && MIX_ENV=prod mix release --overwrite)
-mkdir -p dist
-target/release/tinfoil pack examples/demo/_build/prod/rel/demo --entry Demo.CLI -o dist/demo
+export PATH="$PWD/target/release:$PATH"
+cd examples/demo
+tinfoil build
 ./dist/demo echo hello
-target/release/tinfoil inspect dist/demo
+tinfoil inspect dist/demo
 ```
 
-For an OTP app that owns its shutdown, omit `--entry`. Tinfoil starts the application named after the release. If they differ, use `--application NAME`. For a command that should exit when its Elixir function returns, use `--entry Module` to call `Module.main/1`.
+## How build works
+
+Tinfoil sets `MIX_ENV=prod`, fetches production dependencies, asks Mix to assemble a fresh release in a temporary directory and packages it as `dist/<release>`. An existing lockfile must be current. Mix may create one on first use. `--no-deps-get` skips fetching. The project keeps its usual Mix build cache. The command runs project code during compilation, so build only trusted projects.
+
+Mix chooses the release using the project's default. Use `--release NAME` when several are defined without a default. For startup, explicit flags take precedence. Otherwise the Mix adapter checks these in order.
+
+1. An Elixir escript's configured `main_module`. It starts the configured app first, unless `app: nil` is set.
+2. An OTP application with a startup callback in the project or its included umbrella children. It must own VM shutdown.
+3. A single Elixir module exporting `main/1` in the project's own compiled code.
+
+If several entries match, the build asks you to choose. Dependencies are excluded from automatic selection. A library with no runnable entry needs a CLI module or startup callback.
 
 ```sh
-target/release/tinfoil pack _build/prod/rel/my_app -o dist/my_app
+tinfoil build --release api --application my_api
+tinfoil build --entry MyApp.CLI -o dist/my-tool
+tinfoil build --allow /absolute/path/to/vendor/lib --min-macos 26.0
 ```
 
-Keep `tinfoil-launcher` beside `tinfoil` on the build machine. Only the resulting executable goes to the user. Inside the application, `System.argv()` returns the arguments and `System.fetch_env!("TINFOIL_BIN_PATH")` returns the outer executable path. Use trusted inputs and an existing output directory. The packer can replace an existing Tinfoil bundle.
+`--entry` directly calls `Module.main/1` without starting the app. `--application` starts an OTP app and its dependencies. Inside Elixir, `System.argv()` returns the arguments and `System.fetch_env!("TINFOIL_BIN_PATH")` returns the outer executable path. Build creates output directories and refuses to replace unrelated files.
+
+Already have an assembled release? `tinfoil pack _build/prod/rel/my_app -o dist/my_app` skips Mix entirely. It expects an existing output directory and defaults to the OTP application named after the release.
 
 ## Try the real hexpm-mcp server
 
@@ -36,11 +59,11 @@ mcp-repl -e 'call info {"name":"tinfoil"}' -- "$PWD/dist/hexpm_mcp"
 
 [The build script](scripts/hexpm.sh) verifies the tag, exports a temporary source tree and adds [one Elixir entry module](examples/hexpm/entry.ex) to that copy. Version 0.3.10 normally selects stdio and finds the installer path through Burrito. The module supplies these defaults through ordinary arguments. The original checkout, Mix configuration and lockfile stay untouched. The script also exercises the default OTP entry with explicit `--transport stdio`.
 
-The test uses Python 3 and OTP 29 linked to Homebrew OpenSSL 4. The Rust packer handles relocation using the allowed installation prefix. Use `HEXPM_LIVE=1` to include the live lookup and inspect loaded libraries. Installer checks use `init --dry-run` and leave host configuration alone.
+The test uses Python 3 and OTP 29 linked to Homebrew OpenSSL 4. The build automatically handles OTP’s Homebrew OpenSSL dependency. The lower-level repair tests supply the installation prefix explicitly. Use `HEXPM_LIVE=1` to include the live lookup and inspect loaded libraries. Installer checks use `init --dry-run` and leave host configuration alone.
 
 ## Inspect and repair native dependencies
 
-[The native crate](crates/native/src/lib.rs) runs inside `pack` on Apple Silicon. It examines the assembled release, including ERTS, executables and NIFs. It stages a copy if a file needs editing. A launcher must link only to system libraries because it starts before the payload is available.
+[The native crate](crates/native/src/lib.rs) runs inside `build` and `pack` on Apple Silicon. It examines the assembled release, including ERTS, executables and NIFs. It stages a copy if a file needs editing. A launcher must link only to system libraries because it starts before the payload is available.
 
 Run the two [NIF fixtures](scripts/native.sh) with Rust, Elixir, Hex, make and the Xcode command line tools installed. The first run fetches locked dependencies. The script leaves both the original releases and the signed bundles available for inspection.
 
@@ -55,7 +78,7 @@ libs=examples/rustler/_build/external
 "$tool" pack "$rel" --allow "$libs" --entry RustlerDemo.CLI -o dist/rustler_demo
 ```
 
-`native inspect` prints the source paths, copies and edits without executing the release. Review them before passing one or more `--allow` directories. Only external files under those canonical paths can be copied. To study a repaired release separately, use a new destination with the original release name.
+`native inspect` prints the source paths, copies and edits without executing the release. Review them before passing one or more `--allow` directories. For `pack` and `native repair`, only external files under those canonical paths can be copied. `build` also recognizes three specific files from the active Apple Silicon Homebrew OpenSSL installation when OTP’s crypto NIF imports that library. It reports automatic inclusion of libcrypto, its matching legacy provider and license. Other libraries and custom prefixes still need `--allow`. To study a repaired release separately, use a new destination with the original release name.
 
 ```sh
 stage=$(mktemp -d)
@@ -101,9 +124,10 @@ The spike reads whole bundles into memory and assumes a trusted private cache. I
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-mix format --check-formatted examples/hexpm/entry.ex
+mix format --check-formatted crates/cli/src/build/assemble.exs examples/hexpm/entry.ex
 (cd examples/demo && mix format --check-formatted mix.exs 'lib/**/*.ex')
 ./scripts/smoke.sh
+./scripts/build.sh
 ./scripts/native.sh
 HEXPM_LIVE=1 ./scripts/hexpm.sh "$HOME/Code/github.com/joshrotenberg/hexpm-mcp"
 ./scripts/portable.sh dist

@@ -10,6 +10,8 @@ trap 'rm -r "$work"' EXIT
 python=$(command -v python3)
 mkdir -p dist "$work/src" "$work/run/home"
 cargo build --workspace --locked --release
+tool="$here/target/release/tinfoil"
+min_macos=${TINFOIL_MIN_MACOS:-$(sw_vers -productVersion)}
 commit=48fe80e58903beadc8ee28913080d2783b01de99
 [[ $(git -C "$repo" rev-parse 'v0.3.10^{commit}') == "$commit" ]] || {
   echo 'Unexpected hexpm-mcp v0.3.10 commit' >&2
@@ -25,13 +27,14 @@ cp examples/hexpm/entry.ex "$work/src/lib/hexpm_tinfoil_cli.ex"
     cp -R "$repo/deps" .
   fi
   mix deps.get --only prod --check-locked
+  # The runtime job consumes the build output. No --allow is needed for
+  # the exact matching Homebrew OpenSSL installation used by OTP.
+  "$tool" build --no-deps-get --entry HexpmTinfoil.CLI --min-macos "$min_macos" -o "$here/dist/hexpm_mcp"
+  # Assemble a second release to exercise the lower-level commands below.
   mix release --overwrite
 )
 rel="$work/src/_build/prod/rel/hexpm_mcp"
-tool="$here/target/release/tinfoil"
-# Only the named OpenSSL installation is eligible for bundling.
 openssl=${TINFOIL_OPENSSL_PREFIX:-$(brew --prefix openssl@4)}
-min_macos=${TINFOIL_MIN_MACOS:-$(sw_vers -productVersion)}
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 "$tool" native inspect "$rel" > "$work/plan"
 grep -q 'include legacy provider' "$work/plan"
@@ -48,7 +51,7 @@ fixed="$work/hexpm_mcp"
 # With no entry option, Tinfoil starts the OTP app named after the release.
 "$tool" pack "$fixed" --min-macos "$min_macos" -o "$work/run/otp"
 "$tool" pack "$fixed" --entry HexpmTinfoil.CLI --min-macos "$min_macos" -o "$work/run/staged"
-"$tool" pack "$rel" --entry HexpmTinfoil.CLI --allow "$openssl" --min-macos "$min_macos" -o dist/hexpm_mcp
+"$tool" pack "$rel" --entry HexpmTinfoil.CLI --allow "$openssl" --min-macos "$min_macos" -o "$work/run/direct"
 "$tool" native inspect "$rel" | cmp - "$work/plan"
 mv "$fixed/native/legacy.dylib" "$work/removed-provider"
 if "$tool" native verify "$fixed" >"$work/provider-log" 2>&1; then
@@ -58,13 +61,13 @@ fi
 grep -q 'missing bundled OpenSSL legacy provider' "$work/provider-log"
 cp dist/hexpm_mcp "$work/run/"
 cd "$work/run"
-for file in otp staged hexpm_mcp; do
+for file in otp staged direct hexpm_mcp; do
   codesign --verify --strict "$file"
   "$tool" inspect "$file" > "$file.info"
 done
 grep -Fxq 'entry=otp:hexpm_mcp' otp.info
 grep -Fxq 'entry=HexpmTinfoil.CLI' hexpm_mcp.info
-cmp staged.info hexpm_mcp.info
+cmp staged.info direct.info
 cat hexpm_mcp.info
 # Fail closed if an accidental HTTP fallback is selected in this test.
 isolated() {
