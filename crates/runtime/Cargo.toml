@@ -1,0 +1,12 @@
+[package]
+name = "tinfoil-runtime"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+sha2 = "0.10"
+tar = "0.4"
+tempfile = "3.27"
+zstd = "0.13"
